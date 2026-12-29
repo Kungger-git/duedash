@@ -7,12 +7,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.duedash.app.data.DueDashRepository
 import com.duedash.core.AmountMode
+import com.duedash.core.BackupSummary
 import com.duedash.core.CivilDate
 import com.duedash.core.Command
 import com.duedash.core.CommitOutcome
 import com.duedash.core.CoreException
 import com.duedash.core.HistoryPage
 import com.duedash.core.HomeView
+import com.duedash.core.ImportPreview
 import com.duedash.core.InstallmentInput
 import com.duedash.core.InstallmentUpdate
 import com.duedash.core.Item
@@ -96,7 +98,21 @@ data class HomeUiState(
     val partialPayForm: PartialPayForm? = null,
     /** Validation or conflict message from the form's last Save attempt, shown inside the sheet. */
     val formError: String? = null,
+    // ---- Import / export / backup -------------------------------------------------
+    /** CSV text waiting in the preview sheet; null when no import is in progress. */
+    val importCsv: String? = null,
+    val importPreview: ImportPreview? = null,
+    val importLoading: Boolean = false,
+    val importError: String? = null,
+    /** Backup JSON waiting for confirmation; null when no restore is in progress. */
+    val restoreJson: String? = null,
+    val restoreSummary: BackupSummary? = null,
+    val restoreError: String? = null,
+    /** App-level notice shown above any screen (export finished, import result, file error). */
+    val dataNotice: DataNotice? = null,
 )
+
+data class DataNotice(val id: Long, val text: String)
 
 sealed interface UndoAction {
     data class Payment(val paymentId: String) : UndoAction
@@ -125,6 +141,7 @@ class HomeViewModel(
 
     private val mutex = Mutex()
     private var suggestJob: Job? = null
+    private val noticeIds = java.util.concurrent.atomic.AtomicLong(0)
 
     init {
         viewModelScope.launch {
@@ -694,6 +711,170 @@ class HomeViewModel(
             return
         }
         _state.update { it.copy(history = history) }
+    }
+
+    // ---- Import / export / backup ---------------------------------------------------
+
+    /** Shows an app-level notice (above Home, History, Settings and sheets). */
+    fun notifyData(text: String) {
+        _state.update { it.copy(dataNotice = DataNotice(noticeIds.incrementAndGet(), text)) }
+    }
+
+    fun clearDataNotice(id: Long) {
+        _state.update { current ->
+            if (current.dataNotice?.id == id) current.copy(dataNotice = null) else current
+        }
+    }
+
+    /** Previews CSV rows without writing anything; the core reports malformed rows. */
+    fun previewImport(csvText: String) {
+        viewModelScope.launch {
+            mutex.withLock {
+                _state.update {
+                    it.copy(
+                        importCsv = csvText,
+                        importPreview = null,
+                        importLoading = true,
+                        importError = null,
+                    )
+                }
+                try {
+                    val preview = repository.previewImport(csvText)
+                    _state.update { current ->
+                        if (current.importCsv == csvText) {
+                            current.copy(importPreview = preview, importLoading = false)
+                        } else {
+                            current
+                        }
+                    }
+                } catch (error: Throwable) {
+                    rethrowIfCancelled(error)
+                    _state.update { current ->
+                        if (current.importCsv == csvText) {
+                            current.copy(importLoading = false, importError = error.userMessage())
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelImport() {
+        _state.update {
+            it.copy(importCsv = null, importPreview = null, importLoading = false, importError = null)
+        }
+    }
+
+    /** Appends the valid previewed rows in one transaction and announces skipped rows. */
+    fun commitImport() {
+        val csv = _state.value.importCsv ?: return
+        viewModelScope.launch {
+            mutex.withLock {
+                if (_state.value.importCsv != csv) return@withLock
+                _state.update { it.copy(importLoading = true, importError = null) }
+                val outcome = try {
+                    repository.commitImport(csv)
+                } catch (error: Throwable) {
+                    rethrowIfCancelled(error)
+                    _state.update { it.copy(importLoading = false, importError = error.userMessage()) }
+                    return@withLock
+                }
+                _state.update {
+                    it.copy(
+                        importCsv = null,
+                        importPreview = null,
+                        importLoading = false,
+                        importError = null,
+                    )
+                }
+                loadViewLocked(outcome.view)
+                refreshDetailsLocked()
+                if (_state.value.historyOpen) refreshHistoryLocked()
+                val imported = outcome.result.importedCount
+                val skipped = outcome.result.skippedCount
+                val noun = if (imported == 1L) "item" else "items"
+                val skippedText = when {
+                    skipped <= 0L -> ""
+                    skipped == 1L -> " · skipped 1 row"
+                    else -> " · skipped $skipped rows"
+                }
+                notifyData("Imported $imported $noun$skippedText")
+            }
+        }
+    }
+
+    /** Validates a chosen backup file and opens the confirmation sheet; nothing is written yet. */
+    fun previewRestore(backupJson: String) {
+        viewModelScope.launch {
+            mutex.withLock {
+                try {
+                    val summary = repository.previewBackupRestore(backupJson)
+                    _state.update {
+                        it.copy(restoreJson = backupJson, restoreSummary = summary, restoreError = null)
+                    }
+                } catch (error: Throwable) {
+                    rethrowIfCancelled(error)
+                    notifyData(error.userMessage())
+                }
+            }
+        }
+    }
+
+    fun cancelRestore() {
+        _state.update { it.copy(restoreJson = null, restoreSummary = null, restoreError = null) }
+    }
+
+    /** Replaces all business data after the user confirms the preview. */
+    fun confirmRestore() {
+        val json = _state.value.restoreJson ?: return
+        viewModelScope.launch {
+            mutex.withLock {
+                if (_state.value.restoreJson != json) return@withLock
+                val view = try {
+                    repository.restoreBackup(json)
+                } catch (error: Throwable) {
+                    rethrowIfCancelled(error)
+                    _state.update { it.copy(restoreError = error.userMessage()) }
+                    return@withLock
+                }
+                _state.update { current ->
+                    current.copy(
+                        restoreJson = null,
+                        restoreSummary = null,
+                        restoreError = null,
+                        expandedItemId = null,
+                        details = null,
+                        editForms = emptyMap(),
+                        partialPayForm = null,
+                        addForm = null,
+                        activeSheet = null,
+                    )
+                }
+                loadViewLocked(view)
+                if (_state.value.historyOpen) refreshHistoryLocked()
+                notifyData("Backup restored")
+            }
+        }
+    }
+
+    /** Exports the sheet CSV; returns null (and shows a notice) when the core rejects it. */
+    suspend fun exportCsvText(): String? = try {
+        repository.exportCsv()
+    } catch (error: Throwable) {
+        rethrowIfCancelled(error)
+        notifyData(error.userMessage())
+        null
+    }
+
+    /** Exports the checksummed JSON backup; returns null (and shows a notice) on failure. */
+    suspend fun exportBackupText(): String? = try {
+        repository.exportBackup()
+    } catch (error: Throwable) {
+        rethrowIfCancelled(error)
+        notifyData(error.userMessage())
+        null
     }
 
     companion object {

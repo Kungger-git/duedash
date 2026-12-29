@@ -1,18 +1,38 @@
 package com.duedash.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.duedash.app.data.Documents
 import com.duedash.app.data.SettingsRepository
 import com.duedash.app.data.ThemeMode
 import com.duedash.app.ui.theme.DueDashTheme
 import com.duedash.app.ui.theme.isDarkTheme
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 private enum class AppScreen {
     HOME,
@@ -21,8 +41,9 @@ private enum class AppScreen {
 }
 
 /**
- * App-level navigation and theming. Kept deliberately small: the home list is the only
- * main destination, with full-screen Payment history and Settings pushed on top.
+ * App-level navigation, theming, SAF document pickers and the import/restore sheets.
+ * Kept deliberately small: the home list is the only main destination, with
+ * full-screen Payment history and Settings pushed on top.
  */
 @Composable
 fun DueDashRoot(
@@ -37,47 +58,174 @@ fun DueDashRoot(
     val screen = AppScreen.valueOf(screenName)
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val dataSnackbar = remember { SnackbarHostState() }
+
+    // ---- SAF pickers ------------------------------------------------------------------
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                Documents.readText(resolver, uri)
+                    .onSuccess { csv -> viewModel.previewImport(csv) }
+                    .onFailure { viewModel.notifyData("Couldn't read that file. Try another one.") }
+            }
+        }
+    }
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(Documents.CSV_MIME),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val csv = viewModel.exportCsvText() ?: return@launch
+                Documents.writeText(resolver, uri, csv)
+                    .onSuccess { viewModel.notifyData("CSV exported.") }
+                    .onFailure { viewModel.notifyData("Couldn't save the CSV file.") }
+            }
+        }
+    }
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(Documents.JSON_MIME),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val json = viewModel.exportBackupText() ?: return@launch
+                Documents.writeText(resolver, uri, json)
+                    .onSuccess { viewModel.notifyData("Backup saved.") }
+                    .onFailure { viewModel.notifyData("Couldn't save the backup file.") }
+            }
+        }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                Documents.readText(resolver, uri)
+                    .onSuccess { json -> viewModel.previewRestore(json) }
+                    .onFailure { viewModel.notifyData("Couldn't read that file. Try another one.") }
+            }
+        }
+    }
+
+    val launchImport: () -> Unit = {
+        importCsvLauncher.launch(Documents.CSV_MIME_TYPES)
+    }
+    val launchExportCsv: () -> Unit = {
+        // The filename is only a suggestion; the date comes from the device picker moment.
+        val date = LocalDate.now()
+        exportCsvLauncher.launch(
+            Documents.exportCsvName(date.year, date.monthValue, date.dayOfMonth),
+        )
+    }
+    val launchBackup: () -> Unit = {
+        val date = LocalDate.now()
+        backupLauncher.launch(
+            Documents.exportBackupName(date.year, date.monthValue, date.dayOfMonth),
+        )
+    }
+    val launchRestore: () -> Unit = {
+        restoreLauncher.launch(Documents.JSON_MIME_TYPES)
+    }
+
+    // App-level notices appear above Home, History, Settings and any open sheet.
+    LaunchedEffect(state.dataNotice?.id) {
+        val notice = state.dataNotice ?: return@LaunchedEffect
+        dataSnackbar.showSnackbar(message = notice.text, duration = SnackbarDuration.Short)
+        viewModel.clearDataNotice(notice.id)
+    }
 
     DueDashTheme(mode = themeMode) {
-        when (screen) {
-            AppScreen.HOME -> HomeScreen(
-                viewModel = viewModel,
-                isDark = dark,
-                onToggleTheme = {
-                    scope.launch {
-                        settings.setThemeMode(if (dark) ThemeMode.LIGHT else ThemeMode.DARK)
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                AppScreen.HOME -> HomeScreen(
+                    viewModel = viewModel,
+                    isDark = dark,
+                    onToggleTheme = {
+                        scope.launch {
+                            settings.setThemeMode(if (dark) ThemeMode.LIGHT else ThemeMode.DARK)
+                        }
+                    },
+                    onOpenHistory = {
+                        viewModel.openHistory()
+                        screenName = AppScreen.HISTORY.name
+                    },
+                    onOpenSettings = { screenName = AppScreen.SETTINGS.name },
+                    onAddItem = onAddItem ?: { viewModel.openAddSheet() },
+                    onImportFromSheet = onImportFromSheet ?: launchImport,
+                )
+
+                AppScreen.HISTORY -> {
+                    val close = {
+                        viewModel.closeHistory()
+                        screenName = AppScreen.HOME.name
                     }
-                },
-                onOpenHistory = {
-                    viewModel.openHistory()
-                    screenName = AppScreen.HISTORY.name
-                },
-                onOpenSettings = { screenName = AppScreen.SETTINGS.name },
-                onAddItem = onAddItem ?: { viewModel.openAddSheet() },
-                onImportFromSheet = onImportFromSheet ?: {
-                    viewModel.showMessage("Import from sheet is coming in the next step.")
+                    BackHandler(onBack = close)
+                    HistoryScreen(
+                        history = state.history,
+                        onBack = close,
+                        onUndoPayment = viewModel::undoPayment,
+                    )
+                }
+
+                AppScreen.SETTINGS -> {
+                    BackHandler { screenName = AppScreen.HOME.name }
+                    SettingsScreen(
+                        themeMode = themeMode,
+                        onThemeMode = { mode -> scope.launch { settings.setThemeMode(mode) } },
+                        onBack = { screenName = AppScreen.HOME.name },
+                        onImportFromSheet = launchImport,
+                        onExportCsv = launchExportCsv,
+                        onBackup = launchBackup,
+                        onRestoreBackup = launchRestore,
+                    )
+                }
+            }
+
+            SnackbarHost(
+                hostState = dataSnackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+                    .padding(
+                        start = 8.dp,
+                        end = 8.dp,
+                        bottom = if (screen == AppScreen.HOME) 80.dp else 12.dp,
+                    ),
+                snackbar = { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        actionColor = MaterialTheme.colorScheme.inversePrimary,
+                        dismissActionContentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    )
                 },
             )
 
-            AppScreen.HISTORY -> {
-                val close = {
-                    viewModel.closeHistory()
-                    screenName = AppScreen.HOME.name
-                }
-                BackHandler(onBack = close)
-                HistoryScreen(
-                    history = state.history,
-                    onBack = close,
-                    onUndoPayment = viewModel::undoPayment,
+            if (state.importCsv != null) {
+                ImportPreviewSheet(
+                    loading = state.importLoading,
+                    preview = state.importPreview,
+                    errorText = state.importError,
+                    onCommit = viewModel::commitImport,
+                    onCancel = viewModel::cancelImport,
+                    onDismissRequest = viewModel::cancelImport,
                 )
             }
 
-            AppScreen.SETTINGS -> {
-                BackHandler { screenName = AppScreen.HOME.name }
-                SettingsScreen(
-                    themeMode = themeMode,
-                    onThemeMode = { mode -> scope.launch { settings.setThemeMode(mode) } },
-                    onBack = { screenName = AppScreen.HOME.name },
+            val restoreJson = state.restoreJson
+            val restoreSummary = state.restoreSummary
+            if (restoreJson != null && restoreSummary != null) {
+                RestoreConfirmSheet(
+                    summary = restoreSummary,
+                    errorText = state.restoreError,
+                    onConfirm = viewModel::confirmRestore,
+                    onCancel = viewModel::cancelRestore,
+                    onDismissRequest = viewModel::cancelRestore,
                 )
             }
         }

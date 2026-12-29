@@ -2,6 +2,7 @@ package com.duedash.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,6 +43,10 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
     onBack: () -> Unit,
+    onImportFromSheet: () -> Unit = {},
+    onExportCsv: () -> Unit = {},
+    onBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {},
 ) {
     val palette = LocalDueDashPalette.current
     Scaffold(
@@ -126,6 +131,58 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(22.dp))
             Text(
+                text = "Data",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, palette.cardBorder),
+            ) {
+                Column {
+                    DataActionRow(
+                        title = "Import from sheet",
+                        subtitle = "Open a CSV, preview every row, then add the valid ones",
+                        tag = "settings-import",
+                        onClick = onImportFromSheet,
+                        dividerAbove = false,
+                    )
+                    DataActionRow(
+                        title = "Export CSV",
+                        subtitle = "Save Name, Amount, Due Date, Type for your sheet",
+                        tag = "settings-export-csv",
+                        onClick = onExportCsv,
+                        dividerAbove = true,
+                    )
+                    DataActionRow(
+                        title = "Back up to file",
+                        subtitle = "Checksummed JSON with items, payments and preferences",
+                        tag = "settings-backup",
+                        onClick = onBackup,
+                        dividerAbove = true,
+                    )
+                    DataActionRow(
+                        title = "Restore from backup",
+                        subtitle = "Preview what a backup holds, then replace this phone's data",
+                        tag = "settings-restore",
+                        onClick = onRestoreBackup,
+                        dividerAbove = true,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Files are written only where you choose with the system file picker. DueDash never uploads anything.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Spacer(Modifier.height(22.dp))
+            Text(
                 text = "About",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -202,4 +259,43 @@ private fun ThemeMode.description(): String = when (this) {
     ThemeMode.DARK -> "Obsidian surfaces, default"
     ThemeMode.LIGHT -> "Warm paper surfaces"
     ThemeMode.SYSTEM -> "Follow the phone's dark theme"
+}
+
+@Composable
+private fun DataActionRow(
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit,
+    dividerAbove: Boolean,
+) {
+    val palette = LocalDueDashPalette.current
+    if (dividerAbove) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .height(1.dp)
+                .background(palette.cardBorder),
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

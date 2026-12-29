@@ -39,9 +39,17 @@
   - New pure UniFFI helpers so Kotlin does no business math: `default_amount_mode_for`, `anchor_day_for`, `format_date_long`, `amount_mode_hint`.
   - Host UI tests against the real Rust core via Robolectric (temp SQLite DB, fixed clock): empty state/totals, pay + Undo snackbar, add sheet + validation inside sheet + quick date chips + suggestions/installments default, edit amount selection/save, partial payment via long-press, disclosure delete + Undo, filters, theme toggle persistence + settings, history latest-only Undo.
 
+- **M7 — import / export / backup UI (done):**
+  - Settings gains a Data section: Import from sheet (CSV), Export CSV, Back up to file, Restore from backup; the home empty-state “Import from sheet” button opens the same CSV picker.
+  - SAF document pickers are created in `DueDashRoot` (`OpenDocument` for CSV/JSON, `CreateDocument` with suggested `duedash-YYYY-MM-DD.csv` / `duedash-backup-YYYY-MM-DD.json` names). Bytes move UTF-8 only in `data/Documents.kt` on `Dispatchers.IO`; every parse/format/checksum rule stays in Rust.
+  - CSV import: chosen file is previewed (never written) in a bottom sheet showing valid/invalid counts, each row with number, masked name, amount, due date, type, installments, and either `Ready` or `Skipped` plus the core's row error. Confirm button reads `Import N item(s)`, is disabled when nothing is valid, and commits valid rows in file order (append, no dedupe). The result (including skipped-row count) is shown in an app-level snackbar above any screen; preview/commit errors stay inside the sheet.
+  - CSV export writes the core's sheet CSV (`Name,Amount,Due Date,Type`, `(paid/total)` suffix) to the chosen document; backup export writes the checksummed JSON to the chosen document.
+  - Restore reads and validates the file through `preview_backup_restore`; invalid files never open a sheet and report the core's message as an app-level notice. Valid files open a confirmation sheet with item/payment/completed counts and a replace warning; only `Restore` calls `restore_backup`, then resets draft/detail state and refreshes the list. Theme/device settings are untouched (device-local DataStore).
+  - `DataFlowTest` (Robolectric, real core): preview counts + masked card row + disabled confirm when only malformed rows + commit appends valid rows/skips malformed and updates totals + notice; restore preview counts, no change before confirm, confirmation replaces items/payments and shows restored due date, invalid file rejected without sheet; Settings data rows invoke all four callbacks.
+
 ## Next
 
-- **M7 — import/export/backup UI:** SAF document pickers for CSV import + backup/restore, preview list with valid/invalid counts and row errors, commit import, export CSV/backup to SAF, restore confirmation sheet using `preview_backup_restore`; wire empty-state “Import from sheet”.
+- **M8 — notifications + widget:** WorkManager/AlarmManager 3-day-before and due-day 09:00 notifications with Mark paid/Undo, `POST_NOTIFICATIONS` runtime request, BOOT_COMPLETED reschedule; Glance widget next 3 dues with Pay; hide amounts when biometric lock is on.
 
 ## Decisions
 
@@ -57,4 +65,5 @@
 - 2026-12-29 M3: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (16 s). Added `sha2 0.11.3`.
 - 2026-12-29 M4: `cargo test --workspace` pass (99 + 5); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL including `CoreBridgeTest`; debug APK contains `libduedash_core.so` + `libjnidispatch.so` for `arm64-v8a` and `x86_64`; `aapt2 dump permissions` shows no `INTERNET` (dependency-merged permissions only: biometric, wake lock, network state, boot, foreground service).
 - 2026-12-29 M5+M6: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (1 m 35 s). Kotlin host tests: `CoreBridgeTest` + 10 Robolectric Compose tests in `HomeScreenTest` + 2 in `DueDashRootTest` (real Rust core through JNA, temp SQLite, fixed clock).
+- 2026-12-29 M7: `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (1 m 44 s). Kotlin host tests: `CoreBridgeTest` (1) + Robolectric Compose tests `HomeScreenTest` (10), `DueDashRootTest` (2), `DataFlowTest` (4) = 17 tests, 0 failures.
 - Toolchain used: `~/.local/share/wol-toolchain/jdk17` and `~/.local/share/wol-toolchain/android-sdk` (no system JDK/SDK).
