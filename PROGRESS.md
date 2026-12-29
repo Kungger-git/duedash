@@ -25,9 +25,23 @@
   - `app/lint.xml` ignores `NewApi` only under `build/generated/uniffi/**` (UniFFI probes `java.lang.ref.Cleaner` reflectively and falls back on API < 33).
   - `CoreBridgeTest` runs a real `DueDash` session through JNA on the host: add, optimistic refresh vs authoritative history, pay + undo offer, validation error, PHP formatting, CSV/backup exports.
 
+- **M5 — app shell, theme, home screen, history, settings (done):**
+  - `DueDashApp`/`AppContainer` own one SQLite-backed `DueDashRepository` (injectable clock → Rust `today`, serialized on one IO lane) and DataStore `SettingsRepository` (`ThemeMode.DARK` default, Light, System only from Settings; never in backups). `MainActivity` is edge-to-edge and flips system-bar appearance with the resolved theme.
+  - `DueDashRoot` holds the three screens (Home, Payment history, Settings) with `BackHandler`; the header `Light`/`Dark` text button stores the explicit opposite mode.
+  - Home: sticky totals card that shrinks to a compact row once the list scrolls (Outstanding/Overdue/Next 7 days), filter chips All/Credit/Bill/Loan updating list and totals, sectioned `LazyColumn` with stable keys, collapsed Completed section, swipe right = Pay, swipe left = Delete, one-tap Pay, inline disclosure (actions, repeat/mode explanations, per-item payments with Undo), 6-second Undo snackbar, optimistic predicted view with rollback + message on failure, and first-run/filter-empty states (`Import from sheet` hook reserved for M7).
+  - Payment history lists every payment newest first and offers Undo only where the core's `canUndo` is true.
+  - Theme: obsidian dark default and warm-paper light palettes, gold accent only on actions, red only for overdue, Credit/Bill/Loan badges use colour + text, 1 dp borders, ≥48 dp targets, TalkBack descriptions on Pay/theme/back.
+- **M6 — Add/Edit/Partial payment sheets (done):**
+  - Keyboard-safe modal bottom sheets with Save above the keyboard; validation/conflict messages render inside the open sheet (`formError`) so the snackbar is never hidden behind the modal.
+  - Add: name → suggested type/repeat via core `suggest` (first-ever type Bill, then last-used from SQLite preferences), numeric keypad on amount, due date with Material date picker (selection applies immediately, no extra Save) and quick chips (+1 month, +1 week, anchor day via core `quick_date`), type/repeat/mode toggle immediately (no Save), installments hidden behind `Add installments` and defaulting amount mode to Fixed.
+  - Edit: opens with the old amount selected in the amount field, applies a minimal `ItemPatch` so untouched estimate flags/fields keep their meaning; edit/partial/delete also available from the row disclosure.
+  - Partial payment: long-press Pay (accessibility custom action + disclosure button as alternatives), opens with outstanding amount selected; paying less reduces the current balance on the same due date, paying the full amount settles normally (core rule).
+  - New pure UniFFI helpers so Kotlin does no business math: `default_amount_mode_for`, `anchor_day_for`, `format_date_long`, `amount_mode_hint`.
+  - Host UI tests against the real Rust core via Robolectric (temp SQLite DB, fixed clock): empty state/totals, pay + Undo snackbar, add sheet + validation inside sheet + quick date chips + suggestions/installments default, edit amount selection/save, partial payment via long-press, disclosure delete + Undo, filters, theme toggle persistence + settings, history latest-only Undo.
+
 ## Next
 
-- **M5 — app shell + home screen:** DueDash Application/session repository (SQLite in app files, local `today`, lifecycle close), dark-first + light + system theme stored in DataStore, sticky shrinking totals header, filter chips, sectioned LazyColumn with stable keys, Pay/swipe actions, Undo snackbar, inline row disclosure.
+- **M7 — import/export/backup UI:** SAF document pickers for CSV import + backup/restore, preview list with valid/invalid counts and row errors, commit import, export CSV/backup to SAF, restore confirmation sheet using `preview_backup_restore`; wire empty-state “Import from sheet”.
 
 ## Decisions
 
@@ -42,4 +56,5 @@
 - 2026-12-29 M1+M2: `cargo fmt --all`; `cargo test --workspace` pass (76 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass (only the `csv` unused-dependency manifest warning remains, planned for M3).
 - 2026-12-29 M3: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (16 s). Added `sha2 0.11.3`.
 - 2026-12-29 M4: `cargo test --workspace` pass (99 + 5); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL including `CoreBridgeTest`; debug APK contains `libduedash_core.so` + `libjnidispatch.so` for `arm64-v8a` and `x86_64`; `aapt2 dump permissions` shows no `INTERNET` (dependency-merged permissions only: biometric, wake lock, network state, boot, foreground service).
+- 2026-12-29 M5+M6: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (1 m 35 s). Kotlin host tests: `CoreBridgeTest` + 10 Robolectric Compose tests in `HomeScreenTest` + 2 in `DueDashRootTest` (real Rust core through JNA, temp SQLite, fixed clock).
 - Toolchain used: `~/.local/share/wol-toolchain/jdk17` and `~/.local/share/wol-toolchain/android-sdk` (no system JDK/SDK).

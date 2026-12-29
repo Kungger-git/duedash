@@ -1,0 +1,1179 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.duedash.app.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.duedash.app.ui.theme.LocalDueDashPalette
+import com.duedash.app.ui.theme.badgeColors
+import com.duedash.core.HomeView
+import com.duedash.core.ItemDetails
+import com.duedash.core.ItemType
+import com.duedash.core.RowView
+import com.duedash.core.SectionKind
+import com.duedash.core.SectionView
+import com.duedash.core.Totals
+import com.duedash.core.TypeFilter
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val UNDO_SNACKBAR_MS = 6_000L
+
+@Composable
+fun HomeScreen(
+    viewModel: HomeViewModel,
+    isDark: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddItem: () -> Unit = { viewModel.openAddSheet() },
+    onImportFromSheet: () -> Unit = {
+        viewModel.showMessage("Import from sheet is coming in the next step.")
+    },
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Events are collected latest-first: a new Undo/rollback message replaces the old one.
+    LaunchedEffect(viewModel) {
+        viewModel.events.collectLatest { event ->
+            when (event) {
+                is UiEvent.Message -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = event.text,
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+
+                is UiEvent.Undo -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result = withTimeoutOrNull(UNDO_SNACKBAR_MS) {
+                        snackbarHostState.showSnackbar(
+                            message = event.message,
+                            actionLabel = "Undo",
+                            withDismissAction = false,
+                            duration = SnackbarDuration.Indefinite,
+                        )
+                    }
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.performUndo(event.action)
+                    } else if (result == null) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(12.dp),
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    actionColor = MaterialTheme.colorScheme.inversePrimary,
+                    dismissActionContentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                )
+            }
+        },
+        topBar = {
+            HomeTopBar(
+                isDark = isDark,
+                onToggleTheme = onToggleTheme,
+                onHistory = onOpenHistory,
+                onSettings = onOpenSettings,
+            )
+        },
+        bottomBar = {
+            HomeBottomBar(
+                filter = state.filter,
+                onFilter = viewModel::setFilter,
+                onAdd = onAddItem,
+                addEnabled = !state.loading,
+            )
+        },
+    ) { padding ->
+        val view = state.view
+        if (view == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+            return@Scaffold
+        }
+
+        val listState = rememberLazyListState()
+        val collapsed by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 28
+            }
+        }
+        // A filter change shows a fresh list: back to the top with the expanded totals.
+        LaunchedEffect(view.filter) {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            TotalsHeader(totals = view.totals, collapsed = collapsed)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (!view.hasAnyItems) {
+                    FirstRunEmptyState(
+                        onAddFirst = onAddItem,
+                        onImport = onImportFromSheet,
+                    )
+                } else if (view.sections.none { it.rows.isNotEmpty() }) {
+                    FilterEmptyState(
+                        filter = view.filter,
+                        onShowAll = { viewModel.setFilter(TypeFilter.ALL) },
+                    )
+                } else {
+                    HomeList(
+                        view = view,
+                        listState = listState,
+                        expandedItemId = state.expandedItemId,
+                        details = state.details,
+                        completedExpanded = state.completedExpanded,
+                        onToggleCompleted = viewModel::setCompletedExpanded,
+                        onToggleRow = viewModel::toggleExpanded,
+                        onPay = { viewModel.pay(it) },
+                        onDelete = { viewModel.delete(it) },
+                        onPartialPay = { viewModel.openPartialPay(it) },
+                        onEdit = { viewModel.openEditSheet(it) },
+                        onUndoPayment = { viewModel.undoPayment(it) },
+                    )
+                }
+            }
+        }
+
+    }
+
+    when (val sheet = state.activeSheet) {
+        ActiveSheet.Add -> {
+            val form = state.addForm
+            if (form != null) {
+                ItemFormSheet(
+                    title = "Add item",
+                    draft = form.draft,
+                    isEdit = false,
+                    onDraftChange = viewModel::updateAddDraft,
+                    onNameChange = viewModel::onAddNameChanged,
+                    onTypeChange = viewModel::setAddType,
+                    onRepeatChange = viewModel::setAddRepeat,
+                    onQuickDate = viewModel::applyAddQuickDate,
+                    onPickDate = viewModel::setAddDate,
+                    onSave = viewModel::saveAdd,
+                    onCancel = viewModel::cancelAdd,
+                    onDismissRequest = viewModel::dismissSheet,
+                    errorText = state.formError,
+                )
+            }
+        }
+
+        is ActiveSheet.Edit -> {
+            val form = state.editForms[sheet.itemId]
+            if (form != null) {
+                ItemFormSheet(
+                    title = "Edit item",
+                    draft = form.draft,
+                    isEdit = true,
+                    onDraftChange = { viewModel.updateEditDraft(sheet.itemId, it) },
+                    onNameChange = null,
+                    onTypeChange = { viewModel.setEditType(sheet.itemId, it) },
+                    onRepeatChange = { viewModel.setEditRepeat(sheet.itemId, it) },
+                    onQuickDate = { viewModel.applyEditQuickDate(sheet.itemId, it) },
+                    onPickDate = { viewModel.setEditDate(sheet.itemId, it) },
+                    onSave = { viewModel.saveEdit(sheet.itemId) },
+                    onCancel = { viewModel.cancelEdit(sheet.itemId) },
+                    onDismissRequest = viewModel::dismissSheet,
+                    errorText = state.formError,
+                )
+            } else {
+                LaunchedEffect(sheet.itemId) { viewModel.dismissSheet() }
+            }
+        }
+
+        is ActiveSheet.PartialPay -> {
+            val form = state.partialPayForm
+            if (form != null) {
+                PartialPaySheet(
+                    form = form,
+                    onAmountChange = viewModel::updatePartialPayAmount,
+                    onSave = viewModel::savePartialPay,
+                    onCancel = viewModel::cancelPartialPay,
+                    onDismissRequest = viewModel::dismissSheet,
+                    errorText = state.formError,
+                )
+            }
+        }
+
+        null -> Unit
+    }
+    }
+}
+
+
+@Composable
+private fun HomeTopBar(
+    isDark: Boolean,
+    onToggleTheme: () -> Unit,
+    onHistory: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "DueDash",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        TextButton(
+            onClick = onToggleTheme,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("theme-toggle")
+                .semantics {
+                    contentDescription = if (isDark) "Switch to light theme" else "Switch to dark theme"
+                },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) {
+            Text(if (isDark) "Light" else "Dark", maxLines = 1)
+        }
+        TextButton(
+            onClick = onHistory,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("open-history"),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) {
+            Text("History", maxLines = 1)
+        }
+        TextButton(
+            onClick = onSettings,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("open-settings"),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) {
+            Text("Settings", maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun HomeBottomBar(
+    filter: TypeFilter,
+    onFilter: (TypeFilter) -> Unit,
+    onAdd: () -> Unit,
+    addEnabled: Boolean,
+) {
+    val palette = LocalDueDashPalette.current
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(thickness = 1.dp, color = palette.cardBorder)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TypeFilter.entries.forEach { option ->
+                        FilterPill(
+                            label = option.labelText(),
+                            selected = filter == option,
+                            onClick = { onFilter(option) },
+                            modifier = Modifier.testTag("filter-${option.name}"),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = onAdd,
+                    enabled = addEnabled,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 72.dp)
+                        .testTag("add-item"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                ) {
+                    Text("+ Add", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TotalsHeader(totals: Totals, collapsed: Boolean) {
+    val palette = LocalDueDashPalette.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .animateContentSize(animationSpec = tween(160))
+            .testTag("totals"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, palette.cardBorder),
+    ) {
+        if (collapsed) {
+            CompactTotals(totals)
+        } else {
+            ExpandedTotals(totals)
+        }
+    }
+}
+
+@Composable
+private fun ExpandedTotals(totals: Totals) {
+    val overdueColor = if (totals.overdueCents > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(
+            text = "Outstanding",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = totals.outstandingText,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            modifier = Modifier.testTag("total-outstanding"),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Overdue",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = totals.overdueText,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = overdueColor,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("total-overdue"),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Next 7 days",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = totals.due7Text,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("total-due7"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactTotals(totals: Totals) {
+    val overdueColor = if (totals.overdueCents > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CompactTotalCell(
+            label = "Outstanding",
+            value = totals.outstandingText,
+            valueColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1.2f),
+        )
+        CompactTotalCell(
+            label = "Overdue",
+            value = totals.overdueText,
+            valueColor = overdueColor,
+            modifier = Modifier.weight(1f),
+        )
+        CompactTotalCell(
+            label = "Next 7 days",
+            value = totals.due7Text,
+            valueColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun CompactTotalCell(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            color = valueColor,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HomeList(
+    view: HomeView,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    expandedItemId: String?,
+    details: ItemDetails?,
+    completedExpanded: Boolean,
+    onToggleCompleted: (Boolean) -> Unit,
+    onToggleRow: (String) -> Unit,
+    onPay: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onPartialPay: (String) -> Unit,
+    onEdit: (String) -> Unit,
+    onUndoPayment: (String) -> Unit,
+) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("home-list"),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
+    ) {
+        view.sections.forEach { section ->
+            if (section.rows.isNotEmpty()) {
+                item(
+                    key = "section-${section.section.name}",
+                    contentType = "section",
+                ) {
+                    SectionHeader(
+                        section = section,
+                        completedExpanded = completedExpanded,
+                        onToggleCompleted = onToggleCompleted,
+                    )
+                }
+                val visibleRows = if (section.section == SectionKind.COMPLETED && !completedExpanded) {
+                    emptyList()
+                } else {
+                    section.rows
+                }
+                items(
+                    items = visibleRows,
+                    key = { "row-${it.item.id}" },
+                    contentType = { "item" },
+                ) { row ->
+                    val expanded = expandedItemId == row.item.id
+                    ItemRow(
+                        row = row,
+                        expanded = expanded,
+                        details = if (expanded && details?.row?.item?.id == row.item.id) details else null,
+                        onToggle = { onToggleRow(row.item.id) },
+                        onPay = { onPay(row.item.id) },
+                        onDelete = { onDelete(row.item.id) },
+                        onPartialPay = { onPartialPay(row.item.id) },
+                        onEdit = { onEdit(row.item.id) },
+                        onUndoPayment = onUndoPayment,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    section: SectionView,
+    completedExpanded: Boolean,
+    onToggleCompleted: (Boolean) -> Unit,
+) {
+    val palette = LocalDueDashPalette.current
+    val isCompleted = section.section == SectionKind.COMPLETED
+    val titleColor = when (section.section) {
+        SectionKind.OVERDUE -> MaterialTheme.colorScheme.error
+        SectionKind.COMPLETED -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val baseModifier = Modifier
+        .fillMaxWidth()
+        .testTag("section-${section.section.name}")
+    val clickModifier = if (isCompleted) {
+        baseModifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button) { onToggleCompleted(!completedExpanded) }
+    } else {
+        baseModifier
+    }
+    Row(
+        modifier = clickModifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = section.title,
+            style = MaterialTheme.typography.labelLarge,
+            color = titleColor,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        Text(
+            text = section.rows.size.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (isCompleted) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = if (completedExpanded) "Hide" else "Show",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ItemRow(
+    row: RowView,
+    expanded: Boolean,
+    details: ItemDetails?,
+    onToggle: () -> Unit,
+    onPay: () -> Unit,
+    onDelete: () -> Unit,
+    onPartialPay: () -> Unit,
+    onEdit: () -> Unit,
+    onUndoPayment: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalDueDashPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    val scope = rememberCoroutineScope()
+    val currentCanPay by rememberUpdatedState(row.canPay)
+    val currentOnPay by rememberUpdatedState(onPay)
+    val currentOnDelete by rememberUpdatedState(onDelete)
+
+    val dismissState = rememberSwipeToDismissBoxState(
+        positionalThreshold = { distance -> distance * 0.35f },
+    )
+    val direction = dismissState.dismissDirection
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier.fillMaxWidth(),
+        enableDismissFromStartToEnd = row.canPay,
+        enableDismissFromEndToStart = true,
+        gesturesEnabled = true,
+        onDismiss = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> if (currentCanPay) currentOnPay()
+                SwipeToDismissBoxValue.EndToStart -> currentOnDelete()
+                SwipeToDismissBoxValue.Settled -> Unit
+            }
+            // The list updates optimistically; snap this row back so a moved or reused
+            // row is never left off-screen at the dismissed anchor.
+            scope.launch { dismissState.reset() }
+        },
+        backgroundContent = {
+            val background = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> palette.success
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.error
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val label = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> "Pay"
+                SwipeToDismissBoxValue.EndToStart -> "Delete"
+                SwipeToDismissBoxValue.Settled -> ""
+            }
+            val labelColor = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> palette.successContent
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.onError
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(background)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = if (direction == SwipeToDismissBoxValue.EndToStart) {
+                    Alignment.CenterEnd
+                } else {
+                    Alignment.CenterStart
+                },
+            ) {
+                if (direction != SwipeToDismissBoxValue.Settled) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = labelColor,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        },
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card-${row.item.id}")
+                .animateContentSize(animationSpec = tween(180)),
+            shape = shape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (expanded) MaterialTheme.colorScheme.primary else palette.cardBorder,
+            ),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (expanded) "Hide details" else "Show details",
+                                onClick = onToggle,
+                            )
+                            .testTag("row-${row.item.id}")
+                            .semantics {
+                                stateDescription = if (expanded) "Expanded" else "Collapsed"
+                            }
+                            .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = row.item.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = row.amountText,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TypeBadge(type = row.item.itemType, label = row.typeLabel)
+                            Text(
+                                text = row.statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (row.section == SectionKind.OVERDUE) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = rowMetaText(row),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    when {
+                        row.canPay -> {
+                            val currentOnPartialPay by rememberUpdatedState(onPartialPay)
+                            Surface(
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .testTag("pay-${row.item.id}")
+                                    .semantics {
+                                        contentDescription = "Mark ${row.item.name} paid"
+                                        customActions = listOf(
+                                            CustomAccessibilityAction("Partial payment") {
+                                                currentOnPartialPay()
+                                                true
+                                            },
+                                        )
+                                    }
+                                    .combinedClickable(
+                                        onClick = onPay,
+                                        onLongClick = onPartialPay,
+                                        role = Role.Button,
+                                        onClickLabel = "Pay in full",
+                                        onLongClickLabel = "Enter a partial amount",
+                                    ),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Pay",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        row.item.archived -> {
+                            Text(
+                                text = "Paid",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 16.dp),
+                            )
+                        }
+
+                        else -> Spacer(Modifier.width(10.dp))
+                    }
+                }
+                if (expanded) {
+                    HorizontalDivider(thickness = 1.dp, color = palette.cardBorder)
+                    InlineDisclosure(
+                        details = details,
+                        canEdit = true,
+                        onEdit = onEdit,
+                        onDelete = onDelete,
+                        onPartialPay = onPartialPay,
+                        onUndoPayment = onUndoPayment,
+                        modifier = Modifier.testTag("details-${row.item.id}"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun rowMetaText(row: RowView): String {
+    val parts = buildList {
+        add(row.dueText)
+        row.installmentText?.let { add("Installments $it") }
+        add(row.repeatText)
+    }
+    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun TypeBadge(type: ItemType, label: String, modifier: Modifier = Modifier) {
+    val (background, foreground) = LocalDueDashPalette.current.badgeColors(type)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(background)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = foreground,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun InlineDisclosure(
+    details: ItemDetails?,
+    canEdit: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onPartialPay: () -> Unit,
+    onUndoPayment: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+    ) {
+        if (details == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Loading details…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return@Column
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Actions",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (details.row.canPay) {
+                TextButton(
+                    onClick = onPartialPay,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("partial-pay-${details.row.item.id}"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) {
+                    Text("Partial payment")
+                }
+            }
+            if (canEdit) {
+                TextButton(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("edit-${details.row.item.id}"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) {
+                    Text("Edit")
+                }
+            }
+            TextButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("delete-${details.row.item.id}"),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            ) {
+                Text("Delete", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Repeat · ${details.repeatDetail}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Amount · ${details.amountModeDetail}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Payment history",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(2.dp))
+        if (details.payments.isEmpty()) {
+            Text(
+                text = "No payments yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            details.payments.forEach { payment ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${payment.amountText} · ${payment.kindLabel}" + if (payment.undone) " · Undone" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (payment.undone) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            textDecoration = if (payment.undone) TextDecoration.LineThrough else null,
+                        )
+                        Text(
+                            text = "Paid ${payment.paidOnText} · due ${payment.settledDueText}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (payment.canUndo) {
+                        TextButton(
+                            onClick = { onUndoPayment(payment.id) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("undo-payment-${payment.id}"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) {
+                            Text("Undo")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FirstRunEmptyState(
+    onAddFirst: () -> Unit,
+    onImport: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp)
+            .testTag("empty-first-run"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "Nothing due yet",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Add your first bill, or bring over your existing sheet. Everything stays on this phone.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = onAddFirst,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("add-first-item"),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Add first item")
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onImport,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("import-from-sheet"),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Import from sheet")
+        }
+    }
+}
+
+@Composable
+private fun FilterEmptyState(filter: TypeFilter, onShowAll: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp)
+            .testTag("empty-filter"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "No ${filter.labelText()} items",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Try another filter or add a new item.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = onShowAll,
+            modifier = Modifier.heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Show all items")
+        }
+    }
+}
+
+fun TypeFilter.labelText(): String = when (this) {
+    TypeFilter.ALL -> "All"
+    TypeFilter.CREDIT -> "Credit"
+    TypeFilter.BILL -> "Bill"
+    TypeFilter.LOAN -> "Loan"
+}
