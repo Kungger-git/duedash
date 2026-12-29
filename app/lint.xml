@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+      UniFFI's generated Kotlin probes java.lang.ref.Cleaner via reflection and falls back to
+      its JNA cleaner on Android API < 33. Lint's NewApi check treats the reflective probe as a
+      direct API 33 call, so ignore only the generated binding directory.
+    -->
+    <issue id="NewApi">
+        <ignore path="build/generated/uniffi/**" />
+    </issue>
+</lint>

@@ -18,9 +18,16 @@
   - Backup is versioned (`duedash-backup` v1) pretty JSON with SHA-256 checksum over the canonical payload; includes live items, payments (oldest first, including undo snapshots/undone flags) and app preferences; excludes soft-deleted items/payments and device-local theme/biometric settings. Restore validates format/version/checksum/fields/references, then replaces items/payments/commands/preferences in one immediate transaction; stale restored payment command IDs conflict rather than replay. `preview_backup_restore` exposes counts for the confirmation sheet.
   - Session methods `preview_import`, `commit_import`, `export_csv`, `export_backup`, `restore_backup` reject import/restore while an optimistic change is pending.
 
+- **M4 — UniFFI bridge + Gradle native build (done):**
+  - Gradle tasks `cargoHostDebug`, `uniffiBindings`, `cargoAndroidRelease`; compile*Kotlin depend on bindings, merge*JniLibFolders depends on Android `.so`s; host `Test` tasks point `uniffi.component.duedash_core.libraryOverride`/`jna.library.path` at `target/debug/libduedash_core.so`.
+  - Release `.so`s for `arm64-v8a` and `x86_64` are stripped but keep exported FFI symbols; bindings generate from the unstripped host debug cdylib (library-mode metadata needs `.symtab`).
+  - Renamed `CoreError` detail field from `message` to `detail` because UniFFI's Kotlin error subclasses otherwise conflict with `Throwable.message`.
+  - `app/lint.xml` ignores `NewApi` only under `build/generated/uniffi/**` (UniFFI probes `java.lang.ref.Cleaner` reflectively and falls back on API < 33).
+  - `CoreBridgeTest` runs a real `DueDash` session through JNA on the host: add, optimistic refresh vs authoritative history, pay + undo offer, validation error, PHP formatting, CSV/backup exports.
+
 ## Next
 
-- **M4 — UniFFI bridge + Gradle native build:** generate Kotlin bindings and build `arm64-v8a`/`x86_64` `.so` via cargo-ndk as part of the Gradle build, then verify a Kotlin call into the core under Robolectric/unit test.
+- **M5 — app shell + home screen:** DueDash Application/session repository (SQLite in app files, local `today`, lifecycle close), dark-first + light + system theme stored in DataStore, sticky shrinking totals header, filter chips, sectioned LazyColumn with stable keys, Pay/swipe actions, Undo snackbar, inline row disclosure.
 
 ## Decisions
 
@@ -34,4 +41,5 @@
 - 2026-12-29 M0: `cargo test --workspace` pass; `cargo clippy --workspace --all-targets -- -D warnings` pass (unused-dependency warnings only in M0 skeleton; `csv` remains unused until M3); `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL.
 - 2026-12-29 M1+M2: `cargo fmt --all`; `cargo test --workspace` pass (76 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass (only the `csv` unused-dependency manifest warning remains, planned for M3).
 - 2026-12-29 M3: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (16 s). Added `sha2 0.11.3`.
+- 2026-12-29 M4: `cargo test --workspace` pass (99 + 5); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL including `CoreBridgeTest`; debug APK contains `libduedash_core.so` + `libjnidispatch.so` for `arm64-v8a` and `x86_64`; `aapt2 dump permissions` shows no `INTERNET` (dependency-merged permissions only: biometric, wake lock, network state, boot, foreground service).
 - Toolchain used: `~/.local/share/wol-toolchain/jdk17` and `~/.local/share/wol-toolchain/android-sdk` (no system JDK/SDK).

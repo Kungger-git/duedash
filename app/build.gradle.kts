@@ -1,8 +1,118 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+// ---- Rust core build + UniFFI bindings -------------------------------------------------
+
+val repoRoot: File = rootProject.projectDir
+val homeDir: File = File(System.getProperty("user.home"))
+val cargoBinDir: File = File(homeDir, ".cargo/bin")
+
+fun findCargo(): String {
+    System.getenv("CARGO")?.takeIf { it.isNotBlank() }?.let { return it }
+    val local = File(cargoBinDir, "cargo")
+    if (local.canExecute()) return local.absolutePath
+    return "cargo"
+}
+
+fun findAndroidNdk(): File? {
+    System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let { return File(it) }
+    System.getenv("ANDROID_NDK_ROOT")?.takeIf { it.isNotBlank() }?.let { return File(it) }
+    val sdk = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: return null
+    val ndkRoot = File(sdk, "ndk")
+    if (!ndkRoot.isDirectory) return null
+    return ndkRoot.listFiles { file -> file.isDirectory }?.maxByOrNull { it.name }
+}
+
+fun rustEnvironment(): Map<String, String> {
+    val env = mutableMapOf<String, String>()
+    val pathEntries = listOfNotNull(
+        cargoBinDir.takeIf { it.isDirectory }?.absolutePath,
+        System.getenv("PATH"),
+    )
+    env["PATH"] = pathEntries.joinToString(File.pathSeparator)
+    findAndroidNdk()?.let { env["ANDROID_NDK_HOME"] = it.absolutePath }
+    return env
+}
+
+val generatedUniffiDir = layout.buildDirectory.dir("generated/uniffi")
+val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
+val hostCoreLib = repoRoot.resolve("target/debug/libduedash_core.so")
+val rustSources = repoRoot.resolve("crates/duedash-core/src")
+val rustInputs = listOf(
+    repoRoot.resolve("Cargo.toml"),
+    repoRoot.resolve("Cargo.lock"),
+    repoRoot.resolve("crates/duedash-core/Cargo.toml"),
+    repoRoot.resolve("crates/duedash-core/uniffi.toml"),
+)
+
+val cargoHostDebug = tasks.register<Exec>("cargoHostDebug") {
+    group = "rust"
+    description = "Builds the host debug core library for bindings and JVM tests"
+    workingDir(repoRoot)
+    environment(rustEnvironment())
+    inputs.files(rustSources, rustInputs)
+    outputs.file(hostCoreLib)
+    commandLine(findCargo(), "build", "-p", "duedash-core")
+}
+
+val uniffiBindings = tasks.register<Exec>("uniffiBindings") {
+    group = "rust"
+    description = "Generates Kotlin UniFFI bindings from the core library metadata"
+    dependsOn(cargoHostDebug)
+    workingDir(repoRoot)
+    environment(rustEnvironment())
+    inputs.file(hostCoreLib)
+    inputs.files(rustInputs)
+    outputs.dir(generatedUniffiDir)
+    doFirst {
+        delete(generatedUniffiDir)
+    }
+    commandLine(
+        findCargo(), "run", "-q", "-p", "duedash-core",
+        "--features", "cli", "--bin", "uniffi-bindgen", "--",
+        "generate", "--no-format",
+        "--library", hostCoreLib.absolutePath,
+        "--language", "kotlin",
+        "--out-dir", generatedUniffiDir.get().asFile.absolutePath,
+    )
+}
+
+val cargoAndroidRelease = tasks.register<Exec>("cargoAndroidRelease") {
+    group = "rust"
+    description = "Cross-compiles the core for arm64-v8a and x86_64 into generated jniLibs"
+    workingDir(repoRoot)
+    environment(rustEnvironment())
+    inputs.files(rustSources, rustInputs)
+    outputs.dir(generatedJniLibsDir)
+    doFirst {
+        delete(generatedJniLibsDir)
+    }
+    commandLine(
+        findCargo(), "ndk",
+        "-t", "arm64-v8a", "-t", "x86_64",
+        "-o", generatedJniLibsDir.get().asFile.absolutePath,
+        "build", "--release", "-p", "duedash-core",
+    )
+}
+
+// Generated Kotlin participates in every variant; generated .so files are packaged by
+// the merge*JniLibFolders tasks. Host unit tests use the host debug library via JNA.
+tasks.configureEach {
+    when {
+        name.startsWith("compile") && name.endsWith("Kotlin") -> dependsOn(uniffiBindings)
+        name.startsWith("merge") && name.endsWith("JniLibFolders") -> dependsOn(cargoAndroidRelease)
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(cargoHostDebug)
+    systemProperty("uniffi.component.duedash_core.libraryOverride", hostCoreLib.absolutePath)
+    systemProperty("jna.library.path", hostCoreLib.parentFile.absolutePath)
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -74,6 +184,13 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            kotlin.directories.add(generatedUniffiDir.get().asFile.absolutePath)
+            jniLibs.directories.add(generatedJniLibsDir.get().asFile.absolutePath)
+        }
     }
 
     testOptions {
