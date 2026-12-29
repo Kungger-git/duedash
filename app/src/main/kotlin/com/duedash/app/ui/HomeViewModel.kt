@@ -524,6 +524,24 @@ class HomeViewModel(
         }
     }
 
+    /** Direct due-date pick from a row: applies the edit immediately and closes. */
+    fun changeDueDate(itemId: String, date: CivilDate) {
+        run(
+            Command.UpdateItem(
+                itemId,
+                ItemPatch(
+                    name = null,
+                    amountInput = null,
+                    dueDate = date,
+                    itemType = null,
+                    repeatRule = null,
+                    installments = null,
+                    amountMode = null,
+                ),
+            ),
+        )
+    }
+
     // ---- Partial payment sheet ------------------------------------------------------
 
     fun openPartialPay(itemId: String) {

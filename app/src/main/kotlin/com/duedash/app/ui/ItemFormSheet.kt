@@ -449,7 +449,7 @@ private fun FormLabel(text: String) {
 }
 
 @Composable
-private fun DueDatePickerDialog(
+fun DueDatePickerDialog(
     initial: CivilDate,
     onPicked: (CivilDate) -> Unit,
     onDismiss: () -> Unit,

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.duedash.app.ui.theme.LocalDueDashPalette
 import com.duedash.app.ui.theme.badgeColors
+import com.duedash.core.CivilDate
 import com.duedash.core.HomeView
 import com.duedash.core.ItemDetails
 import com.duedash.core.ItemType
@@ -135,6 +136,8 @@ fun HomeScreen(
             }
         }
     }
+
+    var dateEdit by remember { mutableStateOf<DueDateEdit?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -232,6 +235,7 @@ fun HomeScreen(
                         onDelete = { viewModel.delete(it) },
                         onPartialPay = { viewModel.openPartialPay(it) },
                         onEdit = { viewModel.openEditSheet(it) },
+                        onChangeDueDate = { row -> dateEdit = DueDateEdit(row.item.id, row.item.dueDate) },
                         onUndoPayment = { viewModel.undoPayment(it) },
                     )
                 }
@@ -301,8 +305,22 @@ fun HomeScreen(
 
         null -> Unit
     }
+
+    val editingDate = dateEdit
+    if (editingDate != null) {
+        DueDatePickerDialog(
+            initial = editingDate.dueDate,
+            onPicked = { date ->
+                dateEdit = null
+                viewModel.changeDueDate(editingDate.itemId, date)
+            },
+            onDismiss = { dateEdit = null },
+        )
+    }
     }
 }
+
+private data class DueDateEdit(val itemId: String, val dueDate: CivilDate)
 
 
 @Composable
@@ -582,6 +600,7 @@ private fun HomeList(
     onDelete: (String) -> Unit,
     onPartialPay: (String) -> Unit,
     onEdit: (String) -> Unit,
+    onChangeDueDate: (RowView) -> Unit,
     onUndoPayment: (String) -> Unit,
 ) {
     LazyColumn(
@@ -623,6 +642,7 @@ private fun HomeList(
                         onDelete = { onDelete(row.item.id) },
                         onPartialPay = { onPartialPay(row.item.id) },
                         onEdit = { onEdit(row.item.id) },
+                        onChangeDueDate = { onChangeDueDate(row) },
                         onUndoPayment = onUndoPayment,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
@@ -692,6 +712,7 @@ private fun ItemRow(
     onDelete: () -> Unit,
     onPartialPay: () -> Unit,
     onEdit: () -> Unit,
+    onChangeDueDate: () -> Unit,
     onUndoPayment: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -806,6 +827,7 @@ private fun ItemRow(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.width(10.dp))
+                            val currentOnEdit by rememberUpdatedState(onEdit)
                             Text(
                                 text = row.amountText,
                                 style = MaterialTheme.typography.titleMedium,
@@ -813,6 +835,16 @@ private fun ItemRow(
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Edit amount for ${row.item.name}",
+                                        onClick = { currentOnEdit() },
+                                    )
+                                    .testTag("amount-${row.item.id}")
+                                    .padding(horizontal = 4.dp),
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -833,14 +865,38 @@ private fun ItemRow(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = rowMetaText(row),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val currentOnChangeDueDate by rememberUpdatedState(onChangeDueDate)
+                            Text(
+                                text = row.dueText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Change due date for ${row.item.name}",
+                                        onClick = { currentOnChangeDueDate() },
+                                    )
+                                    .testTag("due-${row.item.id}")
+                                    .padding(horizontal = 2.dp),
+                            )
+                            Text(
+                                text = rowMetaRest(row),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
 
                     when {
@@ -918,13 +974,12 @@ private fun ItemRow(
     }
 }
 
-private fun rowMetaText(row: RowView): String {
+private fun rowMetaRest(row: RowView): String {
     val parts = buildList {
-        add(row.dueText)
         row.installmentText?.let { add("Installments $it") }
         add(row.repeatText)
     }
-    return parts.joinToString(" · ")
+    return " · " + parts.joinToString(" · ")
 }
 
 @Composable
