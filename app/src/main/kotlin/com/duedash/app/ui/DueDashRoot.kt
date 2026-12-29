@@ -1,5 +1,8 @@
 package com.duedash.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.duedash.app.background.NotificationPermission
 import com.duedash.app.data.Documents
 import com.duedash.app.data.SettingsRepository
 import com.duedash.app.data.ThemeMode
@@ -110,6 +115,29 @@ fun DueDashRoot(
         }
     }
 
+    // ---- Notification permission (Settings row) -------------------------------------
+    var notificationRequested by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationRequested = true
+        if (!granted && Build.VERSION.SDK_INT >= 33) {
+            NotificationPermission.openSystemSettings(context)
+        }
+    }
+    val enableNotifications: () -> Unit = {
+        val needsRuntime = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsRuntime && !notificationRequested) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            NotificationPermission.openSystemSettings(context)
+        }
+    }
+
     val launchImport: () -> Unit = {
         importCsvLauncher.launch(Documents.CSV_MIME_TYPES)
     }
@@ -180,6 +208,7 @@ fun DueDashRoot(
                         onExportCsv = launchExportCsv,
                         onBackup = launchBackup,
                         onRestoreBackup = launchRestore,
+                        onEnableNotifications = enableNotifications,
                     )
                 }
             }

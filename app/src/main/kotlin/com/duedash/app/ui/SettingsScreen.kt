@@ -47,6 +47,7 @@ fun SettingsScreen(
     onExportCsv: () -> Unit = {},
     onBackup: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onEnableNotifications: () -> Unit = {},
 ) {
     val palette = LocalDueDashPalette.current
     Scaffold(
@@ -124,6 +125,35 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "Dark is the default. Light switches immediately from the header. System follows your phone's day/night setting. This choice stays on this device and is not included in backups.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Spacer(Modifier.height(22.dp))
+            Text(
+                text = "Reminders & widget",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, palette.cardBorder),
+            ) {
+                DataActionRow(
+                    title = "Notification permission",
+                    subtitle = "Due reminders at 09:00, 3 days before and on the due day",
+                    tag = "settings-notifications",
+                    onClick = onEnableNotifications,
+                    dividerAbove = false,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Add the DueDash widget from your home screen to see your next 3 dues and pay with one tap. Notifications include Mark paid and Undo. Everything stays on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),

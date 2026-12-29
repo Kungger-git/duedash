@@ -13,7 +13,10 @@ use crate::store::{
     load_payment, open_database,
 };
 use crate::transition::{apply_payment, apply_undo_payment, payment_amount};
-use crate::view::{HistoryPage, HomeQuery, HomeView, ItemDetails, build_home};
+use crate::view::{
+    AgendaEntry, HistoryPage, HomeQuery, HomeView, ItemDetails, ReminderEvent, agenda_entries,
+    build_home, reminder_events,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PendingView {
@@ -28,6 +31,9 @@ pub struct CommitOutcome {
     /// overlays that have not committed yet. On failure the failed overlay is gone.
     pub view: HomeView,
     pub undo: Option<UndoOffer>,
+    /// The payment created (or the original payment on an idempotent replay) for a
+    /// MarkPaid command. Present even when no fresh UndoOffer is returned.
+    pub payment_id: Option<String>,
     /// Present when the write failed and the optimistic view was rolled back.
     pub failure: Option<Failure>,
 }
@@ -121,6 +127,24 @@ impl DueDash {
         self.lock()?.view()
     }
 
+    /// Upcoming/overdue active dues ordered by due date then name, for the home widget.
+    /// `limit` caps the returned rows (for example 3 for the widget).
+    pub fn agenda(&self, today: CivilDate, limit: Option<i64>) -> CoreResult<Vec<AgendaEntry>> {
+        today.validate()?;
+        let session = self.lock()?;
+        let items = session.items_with_pending()?;
+        Ok(agenda_entries(&items, today, limit))
+    }
+
+    /// Reminder triggers (3 days before and on the due date) at or after `today` for
+    /// all active dues with a positive balance, sorted earliest first.
+    pub fn reminder_events(&self, today: CivilDate) -> CoreResult<Vec<ReminderEvent>> {
+        today.validate()?;
+        let session = self.lock()?;
+        let items = session.items_with_pending()?;
+        Ok(reminder_events(&items, today))
+    }
+
     /// Predicts the result of a command without writing. The predicted view is painted
     /// immediately; the returned token must be committed in submission order.
     pub fn submit(&self, command: Command) -> CoreResult<PendingView> {
@@ -212,6 +236,7 @@ impl DueDash {
                 Ok(CommitOutcome {
                     view,
                     undo: effect.undo,
+                    payment_id: effect.payment_id,
                     failure: None,
                 })
             }
@@ -220,6 +245,7 @@ impl DueDash {
                 Ok(CommitOutcome {
                     view,
                     undo: None,
+                    payment_id: None,
                     failure: Some(Failure::from(&error)),
                 })
             }

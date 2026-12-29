@@ -1,14 +1,19 @@
 package com.duedash.app
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.duedash.app.background.NotificationPermission
 import com.duedash.app.data.ThemeMode
 import com.duedash.app.ui.DueDashRoot
 import com.duedash.app.ui.HomeViewModel
@@ -20,8 +25,13 @@ class MainActivity : ComponentActivity() {
         HomeViewModel.factory(app.container.repository)
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestNotificationPermissionOnce()
         enableEdgeToEdge()
         setContent {
             val app = application as DueDashApp
@@ -41,5 +51,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refresh()
+    }
+
+    /** On Android 13+ asks once; the Settings screen can request or open system settings later. */
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || NotificationPermission.isGranted(this)) return
+        val prefs = getSharedPreferences("duedash_device", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("notification_permission_asked", false)) return
+        prefs.edit().putBoolean("notification_permission_asked", true).apply()
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }

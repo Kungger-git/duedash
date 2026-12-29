@@ -86,30 +86,36 @@ pub fn open_database(path: &str) -> CoreResult<Connection> {
 }
 
 pub fn migrate(conn: &mut Connection) -> CoreResult<()> {
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(db_err)?;
-    if version > SCHEMA_VERSION {
-        return Err(CoreError::storage(
-            "This database was created by a newer DueDash version.",
-        ));
-    }
-    if version < 0 {
-        return Err(CoreError::storage(
-            "The database schema version is invalid.",
-        ));
-    }
     let migrations: [&str; 1] = [MIGRATION_1];
-    for (index, sql) in migrations.iter().enumerate().skip(version as usize) {
+    loop {
+        // Read the version inside the immediate transaction so two connections opening a
+        // brand-new database at the same time cannot both apply the same migration.
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute_batch(sql).map_err(db_err)?;
+        let version: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(db_err)?;
+        if version > SCHEMA_VERSION {
+            return Err(CoreError::storage(
+                "This database was created by a newer DueDash version.",
+            ));
+        }
+        if version < 0 {
+            return Err(CoreError::storage(
+                "The database schema version is invalid.",
+            ));
+        }
+        let index = version as usize;
+        if index >= migrations.len() {
+            tx.commit().map_err(db_err)?;
+            return Ok(());
+        }
+        tx.execute_batch(migrations[index]).map_err(db_err)?;
         tx.pragma_update(None, "user_version", (index + 1) as i64)
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
-    Ok(())
 }
 
 pub fn db_err(error: rusqlite::Error) -> CoreError {

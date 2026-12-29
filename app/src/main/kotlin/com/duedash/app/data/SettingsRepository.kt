@@ -1,6 +1,7 @@
 package com.duedash.app.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -40,7 +41,22 @@ class SettingsRepository(context: Context) {
         store.edit { prefs -> prefs[THEME_KEY] = mode.name }
     }
 
+    /**
+     * Optional app lock (off by default). When enabled, widget and notification text
+     * hide peso amounts until the user unlocks the app.
+     */
+    val appLockEnabled: Flow<Boolean> = store.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map { prefs -> prefs[APP_LOCK_KEY] ?: false }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        store.edit { prefs -> prefs[APP_LOCK_KEY] = enabled }
+    }
+
     private companion object {
         val THEME_KEY = stringPreferencesKey("theme_mode")
+        val APP_LOCK_KEY = booleanPreferencesKey("app_lock_enabled")
     }
 }

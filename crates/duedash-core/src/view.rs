@@ -237,6 +237,161 @@ pub fn build_home(items: &[Item], query: &HomeQuery) -> CoreResult<HomeView> {
     })
 }
 
+/// One active due shown in the home-screen widget. Amounts and status text are
+/// computed here so Kotlin only renders them (and can hide amounts for app lock).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AgendaEntry {
+    pub item_id: String,
+    pub name: String,
+    pub item_type: crate::model::ItemType,
+    pub type_label: String,
+    pub amount_cents: i64,
+    pub amount_text: String,
+    pub due_date: CivilDate,
+    pub due_text: String,
+    pub status_text: String,
+    pub days_until: i64,
+    pub revision: i64,
+    pub installment_text: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ReminderKind {
+    DueToday,
+    DueIn3Days,
+}
+
+/// A derived notification trigger: 3 days before the due date and on the due date.
+/// `trigger_date` is the local calendar day whose 09:00 reminder should be posted.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ReminderEvent {
+    pub item_id: String,
+    pub name: String,
+    pub item_type: crate::model::ItemType,
+    pub type_label: String,
+    pub amount_cents: i64,
+    pub amount_text: String,
+    pub due_date: CivilDate,
+    pub trigger_date: CivilDate,
+    pub kind: ReminderKind,
+    pub title: String,
+    pub body_with_amount: String,
+    pub body_hidden: String,
+    pub revision: i64,
+}
+
+fn agenda_sort_key(item: &Item) -> (CivilDate, String, &str, &str) {
+    (
+        item.due_date,
+        item.name.to_lowercase(),
+        &item.name,
+        &item.id,
+    )
+}
+
+/// Active, unpaid items with a positive balance ordered by due date then name.
+/// Overdue items come first naturally, then today/upcoming items.
+pub fn agenda_entries(items: &[Item], today: CivilDate, limit: Option<i64>) -> Vec<AgendaEntry> {
+    let mut active: Vec<&Item> = items
+        .iter()
+        .filter(|item| !item.deleted && !item.archived && item.amount_cents > 0)
+        .collect();
+    active.sort_by(|a, b| agenda_sort_key(a).cmp(&agenda_sort_key(b)));
+    let cap = limit
+        .filter(|value| *value >= 0)
+        .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    active
+        .into_iter()
+        .take(cap.unwrap_or(usize::MAX))
+        .map(|item| AgendaEntry {
+            item_id: item.id.clone(),
+            name: item.name.clone(),
+            item_type: item.item_type,
+            type_label: item.item_type.label().to_string(),
+            amount_cents: item.amount_cents,
+            amount_text: item.amount_text(),
+            due_date: item.due_date,
+            due_text: format_long_date(item.due_date),
+            status_text: row_status(item, today),
+            days_until: today.days_until(item.due_date),
+            revision: item.revision,
+            installment_text: item.installment_text(),
+        })
+        .collect()
+}
+
+/// Reminder triggers for every active due with a positive balance: 3 days before and
+/// on the due date. Triggers that already passed are omitted; overdue items with no
+/// remaining trigger date produce no events.
+pub fn reminder_events(items: &[Item], today: CivilDate) -> Vec<ReminderEvent> {
+    let mut events = Vec::new();
+    let mut active: Vec<&Item> = items
+        .iter()
+        .filter(|item| !item.deleted && !item.archived && item.amount_cents > 0)
+        .collect();
+    active.sort_by(|a, b| agenda_sort_key(a).cmp(&agenda_sort_key(b)));
+
+    for item in active {
+        if item.due_date < today {
+            continue;
+        }
+        let remaining = today.days_until(item.due_date);
+        let mut push = |trigger_date: CivilDate, kind: ReminderKind| {
+            let title = match kind {
+                ReminderKind::DueToday => format!("{} due today", item.name),
+                ReminderKind::DueIn3Days => format!("{} due in 3 days", item.name),
+            };
+            let body_with_amount = format!("{} · {}", item.amount_text(), item.item_type.label());
+            let body_hidden = match kind {
+                ReminderKind::DueToday => format!("{} · due today", item.item_type.label()),
+                ReminderKind::DueIn3Days => format!(
+                    "{} · due {}",
+                    item.item_type.label(),
+                    format_long_date(item.due_date)
+                ),
+            };
+            events.push(ReminderEvent {
+                item_id: item.id.clone(),
+                name: item.name.clone(),
+                item_type: item.item_type,
+                type_label: item.item_type.label().to_string(),
+                amount_cents: item.amount_cents,
+                amount_text: item.amount_text(),
+                due_date: item.due_date,
+                trigger_date,
+                kind,
+                title,
+                body_with_amount,
+                body_hidden,
+                revision: item.revision,
+            });
+        };
+
+        if remaining >= 3
+            && let Ok(trigger) = item.due_date.add_days(-3)
+            && trigger >= today
+        {
+            push(trigger, ReminderKind::DueIn3Days);
+        }
+        push(item.due_date, ReminderKind::DueToday);
+    }
+
+    events.sort_by(|a, b| {
+        a.trigger_date
+            .cmp(&b.trigger_date)
+            .then_with(|| a.due_date.cmp(&b.due_date))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.item_id.cmp(&b.item_id))
+            .then_with(|| match (&a.kind, &b.kind) {
+                (ReminderKind::DueIn3Days, ReminderKind::DueToday) => std::cmp::Ordering::Less,
+                (ReminderKind::DueToday, ReminderKind::DueIn3Days) => std::cmp::Ordering::Greater,
+                _ => std::cmp::Ordering::Equal,
+            })
+    });
+    events
+}
+
 /// The text used by the inline amount-mode row and edit sheets.
 pub fn amount_mode_description(mode: AmountMode) -> String {
     format!("{} — {}", mode.label(), mode.description())
@@ -527,6 +682,172 @@ mod tests {
         assert_eq!(view.totals.outstanding_cents, 0);
         let empty = build_home(&[], &HomeQuery::new(today, TypeFilter::All)).unwrap();
         assert!(!empty.has_any_items);
+    }
+
+    #[test]
+    fn agenda_orders_active_dues_and_respects_limit() {
+        let today = d(2027, 1, 20);
+        let mut archived = item(
+            "done",
+            "Archived",
+            "99",
+            d(2027, 1, 21),
+            crate::model::ItemType::Loan,
+            RepeatRule::Monthly,
+        );
+        archived.archived = true;
+        let mut deleted = item(
+            "gone",
+            "Deleted",
+            "99",
+            d(2027, 1, 21),
+            crate::model::ItemType::Bill,
+            RepeatRule::Monthly,
+        );
+        deleted.deleted = true;
+        let mut loan = item(
+            "loan",
+            "Car",
+            "500",
+            d(2027, 1, 25),
+            crate::model::ItemType::Loan,
+            RepeatRule::Monthly,
+        );
+        loan.revision = 4;
+        loan.installments_paid = Some(1);
+        loan.installments_total = Some(12);
+        let items = vec![
+            archived,
+            deleted,
+            item(
+                "zero",
+                "Zero",
+                "0",
+                d(2027, 1, 21),
+                crate::model::ItemType::Credit,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "later-b",
+                "Zeta",
+                "20",
+                d(2027, 1, 25),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            loan,
+            item(
+                "overdue",
+                "Rent",
+                "1000",
+                d(2027, 1, 15),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "today",
+                "Internet",
+                "50",
+                d(2027, 1, 20),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+        ];
+        let all = agenda_entries(&items, today, None);
+        let ids: Vec<&str> = all.iter().map(|entry| entry.item_id.as_str()).collect();
+        assert_eq!(ids, vec!["overdue", "today", "loan", "later-b"]);
+        assert_eq!(all[0].status_text, "Overdue by 5 days");
+        assert_eq!(all[0].amount_text, "₱1,000.00");
+        assert_eq!(all[1].status_text, "Due today");
+        assert_eq!(all[2].revision, 4);
+        assert_eq!(all[2].installment_text.as_deref(), Some("1/12"));
+        assert_eq!(all[3].status_text, "Due in 5 days");
+
+        let top3 = agenda_entries(&items, today, Some(3));
+        assert_eq!(top3.len(), 3);
+        assert_eq!(top3[2].item_id, "loan");
+        assert!(agenda_entries(&items, today, Some(0)).is_empty());
+    }
+
+    #[test]
+    fn reminder_events_cover_three_days_before_and_due_day_only() {
+        let today = d(2027, 1, 20);
+        let items = vec![
+            item(
+                "in3",
+                "Rent",
+                "1000",
+                d(2027, 1, 23),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "today",
+                "Internet",
+                "50",
+                d(2027, 1, 20),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "in1",
+                "Phone",
+                "25",
+                d(2027, 1, 21),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "later",
+                "Loan",
+                "500",
+                d(2027, 1, 25),
+                crate::model::ItemType::Loan,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "overdue",
+                "Old",
+                "10",
+                d(2027, 1, 19),
+                crate::model::ItemType::Bill,
+                RepeatRule::Monthly,
+            ),
+            item(
+                "zero",
+                "Zero",
+                "0",
+                d(2027, 1, 23),
+                crate::model::ItemType::Credit,
+                RepeatRule::Monthly,
+            ),
+        ];
+        let events = reminder_events(&items, today);
+        let summary: Vec<(&str, CivilDate, ReminderKind)> = events
+            .iter()
+            .map(|e| (e.item_id.as_str(), e.trigger_date, e.kind))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("today", today, ReminderKind::DueToday),
+                ("in3", today, ReminderKind::DueIn3Days),
+                ("in1", d(2027, 1, 21), ReminderKind::DueToday),
+                ("later", d(2027, 1, 22), ReminderKind::DueIn3Days),
+                ("in3", d(2027, 1, 23), ReminderKind::DueToday),
+                ("later", d(2027, 1, 25), ReminderKind::DueToday),
+            ]
+        );
+        let rent3 = events
+            .iter()
+            .find(|e| e.item_id == "in3" && e.kind == ReminderKind::DueIn3Days)
+            .unwrap();
+        assert_eq!(rent3.title, "Rent due in 3 days");
+        assert_eq!(rent3.body_with_amount, "₱1,000.00 · Bill");
+        assert_eq!(rent3.body_hidden, "Bill · due Jan 23, 2027");
+        let internet = events.iter().find(|e| e.item_id == "today").unwrap();
+        assert_eq!(internet.title, "Internet due today");
+        assert_eq!(internet.body_hidden, "Bill · due today");
     }
 
     #[test]
