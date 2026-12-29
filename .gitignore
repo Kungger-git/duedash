@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Gradle / Android
+/.gradle/
+/app/build/
+/build/
+/local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+
+# Native and generated bridge output (rebuilt by Gradle)
+/app/src/main/jniLibs/
+/app/build/generated/
+
+# Signing and local configuration — never commit
+keystore.properties
+*.jks
+*.keystore
+/keystore/
+/dist/
+*.apk
+*.aab
+
+# Local toolchain / scratch
+.env
+.DS_Store
