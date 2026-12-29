@@ -161,6 +161,14 @@ object NotificationPublisher {
             .cancel(PAID_TAG, notificationId(itemId))
     }
 
+    /** Removes every reminder notification, e.g. when restarting them after a privacy change. */
+    fun cancelAllReminders(context: Context) {
+        val appContext = context.applicationContext
+        val manager = NotificationManagerCompat.from(appContext)
+        val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return
+        posted.filter { it.tag == REMINDER_TAG }.forEach { manager.cancel(REMINDER_TAG, it.id) }
+    }
+
     fun cancelForItem(context: Context, itemId: String) {
         cancelReminder(context, itemId)
         cancelPaid(context, itemId)

@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.duedash.app.background.NotificationPermission
 import com.duedash.app.data.ThemeMode
@@ -19,7 +19,7 @@ import com.duedash.app.ui.DueDashRoot
 import com.duedash.app.ui.HomeViewModel
 import com.duedash.app.ui.theme.isDarkTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val viewModel: HomeViewModel by viewModels {
         val app = application as DueDashApp
         HomeViewModel.factory(app.container.repository)

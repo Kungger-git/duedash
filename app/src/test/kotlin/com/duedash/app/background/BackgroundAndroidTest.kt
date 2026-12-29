@@ -240,6 +240,62 @@ class BackgroundAndroidTest {
     }
 
     @Test
+    fun togglingAppLockScrubsAndRepostsReminderBodies() {
+        val itemId = seedItem("Rent", "1000", CivilDate(2027, 1, 20))
+        val actions = BackgroundActions(coreDatabasePath(context), clock = { today })
+        val shadow = shadowOf(notificationManager)
+        runBlocking { NotificationActions.deliverReminders(context, today) }
+        waitUntil {
+            shadow.getNotification(
+                NotificationPublisher.REMINDER_TAG,
+                NotificationPublisher.notificationId(itemId),
+            ) != null
+        }
+        val visible = shadow.getNotification(
+            NotificationPublisher.REMINDER_TAG,
+            NotificationPublisher.notificationId(itemId),
+        )!!
+        assertTrue(visible.extras.getCharSequence("android.text").toString().contains("₱1,000.00"))
+
+        // Enabling the lock cancels every reminder and re-posts it without amounts.
+        runBlocking { SettingsRepository(context).setAppLockEnabled(true) }
+        NotificationPublisher.cancelAllReminders(context)
+        assertNull(
+            shadow.getNotification(
+                NotificationPublisher.REMINDER_TAG,
+                NotificationPublisher.notificationId(itemId),
+            ),
+        )
+        runBlocking { NotificationActions.deliverReminders(context, today) }
+        waitUntil {
+            shadow.getNotification(
+                NotificationPublisher.REMINDER_TAG,
+                NotificationPublisher.notificationId(itemId),
+            ) != null
+        }
+        val hidden = shadow.getNotification(
+            NotificationPublisher.REMINDER_TAG,
+            NotificationPublisher.notificationId(itemId),
+        )!!
+        assertFalse(hidden.extras.getCharSequence("android.text").toString().contains("₱"))
+        assertTrue(hidden.extras.getCharSequence("android.text").toString().contains("Bill · due today"))
+
+        // Turning it off again restores the amount-bearing reminder.
+        runBlocking { SettingsRepository(context).setAppLockEnabled(false) }
+        NotificationPublisher.cancelAllReminders(context)
+        runBlocking { NotificationActions.deliverReminders(context, today) }
+        waitUntil {
+            shadow.getNotification(
+                NotificationPublisher.REMINDER_TAG,
+                NotificationPublisher.notificationId(itemId),
+            )?.extras?.getCharSequence("android.text")?.toString()?.contains("₱1,000.00") == true
+        }
+        assertEquals(1, shadow.getAllNotifications().count {
+            it.extras.getCharSequence("android.title").toString() == "Rent due today"
+        })
+    }
+
+    @Test
     fun widgetPayUsesRevisionForIdempotencyAndCancelsReminder() {
         val itemId = seedItem("Internet", "50", CivilDate(2027, 1, 20))
         val actions = BackgroundActions(coreDatabasePath(context), clock = { today })

@@ -21,8 +21,8 @@ enum class ThemeMode {
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 /**
- * Device-local preferences that never enter the Rust backup: theme (and later the
- * biometric lock). Kept in DataStore, separate from the SQLite business database.
+ * Device-local preferences that never enter the Rust backup: theme and the optional
+ * biometric app lock. Kept in DataStore, separate from the SQLite business database.
  */
 class SettingsRepository(context: Context) {
     private val store = context.applicationContext.settingsDataStore
