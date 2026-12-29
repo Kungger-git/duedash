@@ -8,10 +8,14 @@
   - Rust: uniffi 0.33.0, rusqlite 0.44.0 (bundled SQLite), time 0.3.55, uuid 1.30.0, csv 1.4, serde/serde_json 1, thiserror 2, proptest 1.12.0.
 - Empty Compose app compiles without the INTERNET permission. Gradle `test lint assembleDebug` succeeds.
 
+- **M1 — pure Rust domain (done):** `CivilDate` calendar math with strict ISO parsing and US `M/D/YYYY` CSV dates, PHP money parsing/formatting with `₱1,234.56`, sensitive-digit masking (runs of 8+ digits with spaces become `••` + last 4), item validation/defaults/suggestions/zero-rollover, pure home view with sections, stable ordering, type filters, totals and row presentation models.
+- **M2 — pure transitions and SQLite store (done):** atomic full/partial payments, installment increment/archive, anchored monthly/yearly clamping, weekly advance, amount modes (Fixed/Estimate/Statement), undo restoring every field, soft delete/undelete, payment history with latest-only undo, migration v0→v1 with `PRAGMA user_version`, revision CAS, idempotent command log, single-transaction commits, and the app-scoped `DueDash` session with optimistic `submit`/`commit`/`discard`/`refresh`, conflict rollback and date quick chips.
+  - Tests: 76 Rust unit tests + 5 proptest properties (totals equal active sums, full payments advance monotonically, undo restores state, amount round-trips, payment bounds).
+
 ## Next
 
-- **M1 — pure Rust domain:** civil dates, money parsing/formatting, masking, items/amounts/dates, sorting, sections and totals, with tests written alongside.
-- **M2 — pure transitions and SQLite store.**
+- **M3 — import/export/backup in Rust:** CSV import parsing/preview/commit with optional card masking and malformed-row reporting, CSV export, versioned checksummed JSON backup/restore, plus property tests.
+- **M4 — UniFFI bridge + Gradle native build:** generate Kotlin bindings and build `arm64-v8a`/`x86_64` `.so` via cargo-ndk as part of the Gradle build.
 
 ## Decisions
 
@@ -22,5 +26,6 @@
 
 ## Verification log
 
-- 2026-12-29 M0: `cargo test --workspace` pass; `cargo clippy --workspace --all-targets -- -D warnings` pass (unused-dependency warnings only in M0 skeleton, all deps used from M1); `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL.
+- 2026-12-29 M0: `cargo test --workspace` pass; `cargo clippy --workspace --all-targets -- -D warnings` pass (unused-dependency warnings only in M0 skeleton; `csv` remains unused until M3); `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL.
+- 2026-12-29 M1+M2: `cargo fmt --all`; `cargo test --workspace` pass (76 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass (only the `csv` unused-dependency manifest warning remains, planned for M3).
 - Toolchain used: `~/.local/share/wol-toolchain/jdk17` and `~/.local/share/wol-toolchain/android-sdk` (no system JDK/SDK).

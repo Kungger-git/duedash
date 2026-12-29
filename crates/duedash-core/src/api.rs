@@ -1,0 +1,1047 @@
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use rusqlite::Connection;
+use uuid::Uuid;
+
+use crate::command::{Command, Failure, UndoOffer};
+use crate::date::CivilDate;
+use crate::error::{CoreError, CoreResult};
+use crate::model::{Item, RepeatRule, Suggestion, build_item, suggest_from_name};
+use crate::store::{
+    CommitRequest, commit_request, get_item_details, last_used_type, list_history, load_all_items,
+    load_payment, open_database,
+};
+use crate::transition::{apply_payment, apply_undo_payment, payment_amount};
+use crate::view::{HistoryPage, HomeQuery, HomeView, ItemDetails, build_home};
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PendingView {
+    /// Opaque token passed to `commit` after the predicted view has been painted.
+    pub token: String,
+    pub view: HomeView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CommitOutcome {
+    /// Authoritative projection after the commit, still including any later optimistic
+    /// overlays that have not committed yet. On failure the failed overlay is gone.
+    pub view: HomeView,
+    pub undo: Option<UndoOffer>,
+    /// Present when the write failed and the optimistic view was rolled back.
+    pub failure: Option<Failure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum QuickDateAction {
+    PlusMonth,
+    PlusWeek,
+    AnchorDay,
+}
+
+/// Date-sheet quick chips. Calendar math stays in the core; the picker only displays the
+/// returned date. `AnchorDay` jumps to the next occurrence of the item's saved anchor on
+/// or after `today` (monthly/once: day of month; weekly: weekday; yearly: month/day).
+#[uniffi::export]
+pub fn quick_date(
+    action: QuickDateAction,
+    current_date: CivilDate,
+    anchor_day: i64,
+    repeat_rule: RepeatRule,
+    today: CivilDate,
+) -> CoreResult<CivilDate> {
+    current_date.validate()?;
+    today.validate()?;
+    match action {
+        QuickDateAction::PlusMonth => {
+            let anchor = if repeat_rule == RepeatRule::Weekly || repeat_rule == RepeatRule::Once {
+                i64::from(current_date.day)
+            } else {
+                anchor_day
+            };
+            current_date.add_months_anchored(1, anchor)
+        }
+        QuickDateAction::PlusWeek => current_date.add_days(7),
+        QuickDateAction::AnchorDay => match repeat_rule {
+            RepeatRule::Weekly => today.next_weekday_on_or_after(anchor_day),
+            RepeatRule::Yearly => {
+                today.next_yearly_anchor_on_or_after(current_date.month, anchor_day)
+            }
+            RepeatRule::Monthly | RepeatRule::Once => {
+                today.next_monthly_anchor_on_or_after(anchor_day)
+            }
+        },
+    }
+}
+
+struct Pending {
+    token: String,
+    request: CommitRequest,
+}
+
+struct Session {
+    conn: Connection,
+    query: HomeQuery,
+    pending: VecDeque<Pending>,
+}
+
+/// The app-scoped core object. It owns the SQLite connection, the current query and a
+/// queue of optimistic commands. `submit` predicts a view using the same Rust transitions
+/// as `commit`; Kotlin paints it immediately and calls `commit` asynchronously.
+#[derive(uniffi::Object)]
+pub struct DueDash {
+    session: Mutex<Session>,
+}
+
+#[uniffi::export]
+impl DueDash {
+    #[uniffi::constructor]
+    pub fn new(db_path: String) -> CoreResult<Self> {
+        let conn = open_database(&db_path)?;
+        let default_today = CivilDate::new(2000, 1, 1).expect("static date is valid");
+        Ok(Self {
+            session: Mutex::new(Session {
+                conn,
+                query: HomeQuery::new(default_today, crate::model::TypeFilter::All),
+                pending: VecDeque::new(),
+            }),
+        })
+    }
+
+    /// Sets the current local date and type filter, returning the projected home view.
+    pub fn set_query(&self, query: HomeQuery) -> CoreResult<HomeView> {
+        query.today.validate()?;
+        let mut session = self.lock()?;
+        session.query = query;
+        session.view()
+    }
+
+    /// Returns the current projection for the existing query (authoritative + pending).
+    pub fn refresh(&self) -> CoreResult<HomeView> {
+        self.lock()?.view()
+    }
+
+    /// Predicts the result of a command without writing. The predicted view is painted
+    /// immediately; the returned token must be committed in submission order.
+    pub fn submit(&self, command: Command) -> CoreResult<PendingView> {
+        let mut session = self.lock()?;
+        let today = session.query.today;
+        let mut items = session.items_with_pending()?;
+
+        if let Command::MarkPaid { item_id, .. } = &command
+            && session
+                .pending
+                .iter()
+                .any(|p| matches!(&p.request.command, Command::MarkPaid { item_id: pending_id, .. } if pending_id == item_id))
+        {
+            return Err(CoreError::conflict("That payment is already being saved."));
+        }
+
+        let target_item: Option<String> = match &command {
+            Command::AddItem { .. } => None,
+            Command::UndoPayment { payment_id } => {
+                let payment = load_payment(&session.conn, payment_id)?
+                    .ok_or_else(|| CoreError::not_found("That payment no longer exists."))?;
+                Some(payment.item_id)
+            }
+            other => other.target_item_id().map(str::to_string),
+        };
+        let expected_revision = target_item.as_ref().and_then(|item_id| {
+            items
+                .iter()
+                .find(|item| &item.id == item_id)
+                .map(|item| item.revision)
+        });
+
+        let command_id = command
+            .request_id()
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let new_item_id = match &command {
+            Command::AddItem { .. } => Some(Uuid::new_v4().to_string()),
+            _ => None,
+        };
+        let new_payment_id = match &command {
+            Command::MarkPaid { .. } => Some(Uuid::new_v4().to_string()),
+            _ => None,
+        };
+        let token = Uuid::new_v4().to_string();
+        let request = CommitRequest {
+            command,
+            command_id,
+            new_item_id,
+            new_payment_id,
+            expected_revision,
+            today,
+        };
+
+        // Validate and predict with the exact pure transition. A validation error here
+        // never enters the queue and never changes the view.
+        simulate_command(&session.conn, &mut items, &request)?;
+        session.pending.push_back(Pending {
+            token: token.clone(),
+            request,
+        });
+        let view = build_home(&items, &session.query)?;
+        Ok(PendingView { token, view })
+    }
+
+    /// Commits the oldest pending command (matching `token`). Never throws for a domain
+    /// or storage failure during the write: instead the failed overlay is dropped, the
+    /// view is rebuilt, and `failure` explains the rollback to show to the user.
+    pub fn commit(&self, token: String) -> CoreResult<CommitOutcome> {
+        let mut session = self.lock()?;
+        let front_token = session
+            .pending
+            .front()
+            .map(|p| p.token.clone())
+            .ok_or_else(|| CoreError::conflict("There is no change waiting to be saved."))?;
+        if front_token != token {
+            return Err(CoreError::conflict(
+                "Save changes in the order they were made.",
+            ));
+        }
+        let pending = session
+            .pending
+            .pop_front()
+            .ok_or_else(|| CoreError::storage("Pending queue changed unexpectedly."))?;
+        let result = commit_request(&mut session.conn, &pending.request);
+        match result {
+            Ok(effect) => {
+                let view = session.view()?;
+                Ok(CommitOutcome {
+                    view,
+                    undo: effect.undo,
+                    failure: None,
+                })
+            }
+            Err(error) => {
+                let view = session.view()?;
+                Ok(CommitOutcome {
+                    view,
+                    undo: None,
+                    failure: Some(Failure::from(&error)),
+                })
+            }
+        }
+    }
+
+    /// Drops a pending optimistic overlay without writing it.
+    pub fn discard(&self, token: String) -> CoreResult<HomeView> {
+        let mut session = self.lock()?;
+        session.pending.retain(|p| p.token != token);
+        session.view()
+    }
+
+    /// Inline disclosure: full history, repeat rule and amount-mode explanation for an item.
+    pub fn item_details(&self, item_id: String) -> CoreResult<ItemDetails> {
+        let session = self.lock()?;
+        get_item_details(&session.conn, &item_id, session.query.today)
+    }
+
+    /// Payment history, newest first. Pass `item_id = None` for all items.
+    pub fn history(&self, item_id: Option<String>) -> CoreResult<HistoryPage> {
+        let session = self.lock()?;
+        list_history(&session.conn, item_id)
+    }
+
+    /// Suggests a type and repeat from the name. Type defaults to the last used type.
+    pub fn suggest(&self, name: String) -> CoreResult<Suggestion> {
+        let session = self.lock()?;
+        Ok(suggest_from_name(&name, last_used_type(&session.conn)?))
+    }
+}
+
+impl Session {
+    fn view(&self) -> CoreResult<HomeView> {
+        let items = self.items_with_pending()?;
+        build_home(&items, &self.query)
+    }
+
+    /// Loads authoritative items and replays pending overlays on top. Any overlay that no
+    /// longer applies (for example because an external writer changed its target) is
+    /// skipped; its commit will fail its revision check and be reported then.
+    fn items_with_pending(&self) -> CoreResult<Vec<Item>> {
+        let mut items = load_all_items(&self.conn)?;
+        for pending in &self.pending {
+            let mut branch = items.clone();
+            if simulate_command(&self.conn, &mut branch, &pending.request).is_ok() {
+                items = branch;
+            }
+        }
+        Ok(items)
+    }
+}
+
+impl DueDash {
+    fn lock(&self) -> CoreResult<std::sync::MutexGuard<'_, Session>> {
+        self.session
+            .lock()
+            .map_err(|_| CoreError::storage("Core state is temporarily unavailable."))
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self::new(":memory:".into()).unwrap()
+    }
+}
+
+/// Pure in-memory application of a write request. Used both to predict optimistic views
+/// and to replay overlays on top of fresh authoritative data. It never writes.
+fn simulate_command(
+    conn: &Connection,
+    items: &mut Vec<Item>,
+    request: &CommitRequest,
+) -> CoreResult<()> {
+    let index_of = |items: &[Item], id: &str| items.iter().position(|item| item.id == id);
+    match &request.command {
+        Command::AddItem { draft } => {
+            let item_id = request
+                .new_item_id
+                .clone()
+                .ok_or_else(|| CoreError::storage("Missing new item ID."))?;
+            let mut item = build_item(item_id, draft)?;
+            item.revision = 1;
+            items.push(item);
+        }
+        Command::UpdateItem { item_id, patch } => {
+            let index = index_of(items, item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            if current.deleted {
+                return Err(CoreError::not_found("That item no longer exists."));
+            }
+            let mut next = current.patched(patch, request.today)?;
+            next.revision = current.revision + 1;
+            items[index] = next;
+        }
+        Command::MarkPaid {
+            item_id,
+            amount_input,
+            ..
+        } => {
+            let index = index_of(items, item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            let payment_id = request
+                .new_payment_id
+                .clone()
+                .ok_or_else(|| CoreError::storage("Missing new payment ID."))?;
+            let amount = payment_amount(&current, amount_input.as_deref())?;
+            let (next, _) = apply_payment(
+                &current,
+                payment_id,
+                amount,
+                request.today,
+                request.command_id.clone(),
+            )?;
+            items[index] = next;
+        }
+        Command::UndoPayment { payment_id } => {
+            let payment = load_payment(conn, payment_id)?
+                .ok_or_else(|| CoreError::not_found("That payment no longer exists."))?;
+            if payment.undone {
+                return Err(CoreError::conflict("That payment was already undone."));
+            }
+            let index = index_of(items, &payment.item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            if current.deleted {
+                return Err(CoreError::conflict(
+                    "Restore that item before undoing its payment.",
+                ));
+            }
+            items[index] = apply_undo_payment(&current, &payment.before)?;
+        }
+        Command::DeleteItem { item_id } => {
+            let index = index_of(items, item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            if current.deleted {
+                return Err(CoreError::not_found("That item no longer exists."));
+            }
+            let mut next = current.clone();
+            next.deleted = true;
+            next.revision = current.revision + 1;
+            items[index] = next;
+        }
+        Command::UndoDelete { item_id } => {
+            let index = index_of(items, item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            if !current.deleted {
+                return Err(CoreError::conflict("That item is not deleted."));
+            }
+            let mut next = current.clone();
+            next.deleted = false;
+            next.revision = current.revision + 1;
+            items[index] = next;
+        }
+    }
+    Ok(())
+}
+
+/// Convenience for tests and platform background receivers: the current last-used type.
+#[cfg(test)]
+fn debug_counts(core: &DueDash) -> (usize, usize) {
+    let session = core.lock().unwrap();
+    (
+        load_all_items(&session.conn).unwrap().len(),
+        crate::store::all_payment_records(&session.conn)
+            .unwrap()
+            .len(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crate::model::{
+        InstallmentInput, InstallmentUpdate, ItemPatch, ItemType, RepeatRule, SectionKind,
+        TypeFilter,
+    };
+
+    fn d(y: i32, m: i32, day: i32) -> CivilDate {
+        CivilDate::new(y, m, day).unwrap()
+    }
+
+    fn core_at(today: CivilDate) -> DueDash {
+        let core = DueDash::in_memory();
+        core.set_query(HomeQuery::new(today, TypeFilter::All))
+            .unwrap();
+        core
+    }
+
+    fn add_rent(core: &DueDash) -> String {
+        let pending = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "Rent".into(),
+                    amount_input: "15000".into(),
+                    due_date: d(2027, 1, 6),
+                    item_type: ItemType::Bill,
+                    repeat_rule: RepeatRule::Monthly,
+                    installments: None,
+                    amount_mode: None,
+                },
+            })
+            .unwrap();
+        let item_id = pending
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .next()
+            .unwrap()
+            .item
+            .id
+            .clone();
+        let outcome = core.commit(pending.token.clone()).unwrap();
+        assert!(outcome.failure.is_none());
+        item_id
+    }
+
+    fn find_row<'a>(view: &'a HomeView, item_id: &str) -> &'a crate::view::RowView {
+        view.sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item_id)
+            .expect("item row in view")
+    }
+
+    fn rows(view: &HomeView) -> Vec<(String, i64, String, SectionKind)> {
+        view.sections
+            .iter()
+            .flat_map(|section| {
+                section.rows.iter().map(move |row| {
+                    (
+                        row.item.name.clone(),
+                        row.item.amount_cents,
+                        row.item.due_date.to_iso(),
+                        section.section,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn submit_predicts_and_commit_authoritatively_matches_for_add() {
+        let core = core_at(d(2027, 1, 1));
+        let pending = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "Rent".into(),
+                    amount_input: "15000".into(),
+                    due_date: d(2027, 1, 6),
+                    item_type: ItemType::Bill,
+                    repeat_rule: RepeatRule::Monthly,
+                    installments: None,
+                    amount_mode: None,
+                },
+            })
+            .unwrap();
+        assert_eq!(rows(&pending.view).len(), 1);
+        // Nothing has been written yet.
+        assert_eq!(debug_counts(&core), (0, 0));
+        let outcome = core.commit(pending.token).unwrap();
+        assert!(outcome.failure.is_none());
+        assert_eq!(debug_counts(&core), (1, 0));
+        assert_eq!(rows(&outcome.view), rows(&pending.view));
+    }
+
+    #[test]
+    fn mark_paid_moves_next_due_to_top_and_reorders_view() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        for (name, amount, due) in [
+            ("Internet", "1000", d(2027, 1, 25)),
+            ("Car Loan", "20000", d(2027, 1, 28)),
+        ] {
+            let p = core
+                .submit(Command::AddItem {
+                    draft: crate::model::ItemDraft {
+                        name: name.into(),
+                        amount_input: amount.into(),
+                        due_date: due,
+                        item_type: ItemType::Bill,
+                        repeat_rule: RepeatRule::Monthly,
+                        installments: None,
+                        amount_mode: None,
+                    },
+                })
+                .unwrap();
+            core.commit(p.token).unwrap();
+        }
+        let before = core.refresh().unwrap();
+        // Today is 2027-01-20: Rent is overdue and the next two dues are in Due in 7 days.
+        assert_eq!(
+            before.sections[0]
+                .rows
+                .iter()
+                .map(|r| r.item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Rent"]
+        );
+        assert_eq!(
+            before.sections[1]
+                .rows
+                .iter()
+                .map(|r| r.item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Internet"]
+        );
+        // Jan 20 + 7 days is Jan 27, so the Jan 28 car loan is already in Later.
+        assert_eq!(
+            before.sections[2]
+                .rows
+                .iter()
+                .map(|r| r.item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Car Loan"]
+        );
+
+        let pending = core
+            .submit(Command::MarkPaid {
+                item_id: rent_id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        // Optimistic view immediately clears Overdue and moves Rent (now Feb 6) into Later.
+        assert!(pending.view.sections[0].rows.is_empty());
+        assert_eq!(
+            find_row(&pending.view, &rent_id).section,
+            SectionKind::Later
+        );
+        assert_eq!(
+            find_row(&pending.view, &rent_id).item.due_date,
+            d(2027, 2, 6)
+        );
+        assert_eq!(
+            pending.view.sections[1]
+                .rows
+                .iter()
+                .map(|r| r.item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Internet"]
+        );
+        assert_eq!(
+            pending.view.sections[2]
+                .rows
+                .iter()
+                .map(|r| r.item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Car Loan", "Rent"]
+        );
+        // Active totals still include Rent's carried-forward estimate, but overdue is now zero.
+        assert_eq!(pending.view.totals.outstanding_cents, 3_600_000);
+        assert_eq!(pending.view.totals.overdue_cents, 0);
+        let outcome = core.commit(pending.token).unwrap();
+        assert!(outcome.failure.is_none());
+        assert_eq!(rows(&outcome.view), rows(&pending.view));
+        assert!(outcome.undo.is_some());
+    }
+
+    #[test]
+    fn double_submit_before_commit_is_rejected_and_records_one_payment() {
+        let core = core_at(d(2027, 1, 6));
+        let item_id = add_rent(&core);
+        let cmd = Command::MarkPaid {
+            item_id: item_id.clone(),
+            amount_input: None,
+            command_id: None,
+        };
+        let first = core.submit(cmd.clone()).unwrap();
+        let second = core.submit(cmd);
+        assert!(matches!(second, Err(CoreError::Conflict { .. })));
+        let outcome = core.commit(first.token).unwrap();
+        assert!(outcome.failure.is_none());
+        assert_eq!(debug_counts(&core), (1, 1));
+        let moved = find_row(&outcome.view, &item_id);
+        assert_eq!(moved.section, SectionKind::Later);
+        assert_eq!(moved.item.due_date, d(2027, 2, 6));
+    }
+
+    #[test]
+    fn two_core_instances_double_tap_only_one_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("double.db");
+        let path = path.to_str().unwrap().to_string();
+        let a = DueDash::new(path.clone()).unwrap();
+        let b = DueDash::new(path).unwrap();
+        let today = d(2027, 1, 6);
+        a.set_query(HomeQuery::new(today, TypeFilter::All)).unwrap();
+        b.set_query(HomeQuery::new(today, TypeFilter::All)).unwrap();
+        add_rent(&a);
+        let view = a.refresh().unwrap();
+        let item = view.sections[1].rows[0].item.clone();
+        let pa = a
+            .submit(Command::MarkPaid {
+                item_id: item.id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let pb = b
+            .submit(Command::MarkPaid {
+                item_id: item.id,
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let oa = a.commit(pa.token).unwrap();
+        assert!(oa.failure.is_none());
+        let ob = b.commit(pb.token).unwrap();
+        assert!(ob.failure.is_some());
+        assert_eq!(ob.failure.unwrap().kind, "stale");
+        let history = a.history(None).unwrap();
+        assert_eq!(history.total_count, 1);
+        // The losing overlay has been removed and the rebuilt view shows the winning state.
+        assert_eq!(a.refresh().unwrap().totals.outstanding_cents, 1_500_000);
+    }
+
+    #[test]
+    fn pay_then_optimistic_undo_via_snackbar_restores_identical_projection() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        let before = core.refresh().unwrap();
+        let item = find_row(&before, &rent_id).item.clone();
+        let paid = core
+            .submit(Command::MarkPaid {
+                item_id: item.id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let paid_outcome = core.commit(paid.token).unwrap();
+        let undo_offer = paid_outcome.undo.clone().unwrap();
+        let payment_id = undo_offer.payment_id.clone().unwrap();
+
+        let undo = core.submit(Command::UndoPayment { payment_id }).unwrap();
+        let optimistic = rows(&undo.view);
+        let outcome = core.commit(undo.token).unwrap();
+        assert!(outcome.failure.is_none());
+        assert_eq!(rows(&outcome.view), optimistic);
+        // Domain row matches pre-payment state apart from the concurrency revision.
+        let restored = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item.id)
+            .unwrap();
+        assert_eq!(restored.item.due_date, item.due_date);
+        assert_eq!(restored.item.amount_cents, item.amount_cents);
+        assert_eq!(restored.item.installments_paid, item.installments_paid);
+        assert_eq!(restored.item.archived, item.archived);
+        assert_eq!(restored.item.amount_is_estimate, item.amount_is_estimate);
+        assert_eq!(restored.item.name, item.name);
+    }
+
+    #[test]
+    fn submit_validation_error_does_not_change_view_or_queue() {
+        let core = core_at(d(2027, 1, 6));
+        let before = core.refresh().unwrap();
+        let err = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "  ".into(),
+                    amount_input: "100".into(),
+                    due_date: d(2027, 1, 6),
+                    item_type: ItemType::Bill,
+                    repeat_rule: RepeatRule::Monthly,
+                    installments: None,
+                    amount_mode: None,
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Validation { .. }));
+        assert_eq!(rows(&core.refresh().unwrap()), rows(&before));
+        let outcome = core.commit("nope".into());
+        assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn stacking_two_optimistic_commands_and_rebasing_after_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rebase.db");
+        let path = path.to_str().unwrap().to_string();
+        let core = DueDash::new(path.clone()).unwrap();
+        let today = d(2027, 1, 6);
+        core.set_query(HomeQuery::new(today, TypeFilter::All))
+            .unwrap();
+        let item_id = add_rent(&core);
+
+        // First overlay is valid in this session. A second writer changes the item in the DB
+        // before this session commits, so the first commit loses its revision check.
+        let pending_pay = core
+            .submit(Command::MarkPaid {
+                item_id: item_id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let pending_name = core
+            .submit(Command::UpdateItem {
+                item_id: item_id.clone(),
+                patch: ItemPatch {
+                    name: Some("Apartment".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            find_row(&pending_name.view, &item_id).item.due_date,
+            d(2027, 2, 6)
+        );
+        assert_eq!(
+            find_row(&pending_name.view, &item_id).item.name,
+            "Apartment"
+        );
+
+        // Simulate an external writer by committing through a second connection while the
+        // first session still has pending overlays.
+        let mut other = open_database(&path).unwrap();
+        let external = commit_request(
+            &mut other,
+            &CommitRequest {
+                command: Command::UpdateItem {
+                    item_id: item_id.clone(),
+                    patch: ItemPatch {
+                        name: Some("Rent (external)".into()),
+                        ..Default::default()
+                    },
+                },
+                command_id: "external".into(),
+                new_item_id: None,
+                new_payment_id: None,
+                expected_revision: Some(1),
+                today,
+            },
+        )
+        .unwrap();
+        assert!(external.applied);
+        // A second external edit advances the revision again.
+        let external2 = commit_request(
+            &mut other,
+            &CommitRequest {
+                command: Command::UpdateItem {
+                    item_id: item_id.clone(),
+                    patch: ItemPatch {
+                        name: Some("Rent (external 2)".into()),
+                        ..Default::default()
+                    },
+                },
+                command_id: "external-2".into(),
+                new_item_id: None,
+                new_payment_id: None,
+                expected_revision: Some(2),
+                today,
+            },
+        )
+        .unwrap();
+        assert!(external2.applied);
+
+        let failed = core.commit(pending_pay.token).unwrap();
+        assert!(failed.failure.is_some());
+        assert_eq!(failed.failure.unwrap().kind, "stale");
+        // The second overlay still shows its optimistic rename, but its expected revision is
+        // stale too; committing it fails and rolls the rename back to the external state.
+        let second = core.commit(pending_name.token).unwrap();
+        assert!(second.failure.is_some());
+        let final_view = core.refresh().unwrap();
+        let final_row = find_row(&final_view, &item_id);
+        assert_eq!(final_row.item.name, "Rent (external 2)");
+        assert_eq!(final_row.item.due_date, d(2027, 1, 6));
+        assert_eq!(a_history(&core), 0);
+    }
+
+    fn a_history(core: &DueDash) -> i64 {
+        core.history(None).unwrap().total_count
+    }
+
+    #[test]
+    fn discard_removes_optimistic_overlay_without_writing() {
+        let core = core_at(d(2027, 1, 6));
+        let rent_id = add_rent(&core);
+        let item = find_row(&core.refresh().unwrap(), &rent_id).item.clone();
+        let before = rows(&core.refresh().unwrap());
+        let pending = core
+            .submit(Command::DeleteItem { item_id: item.id })
+            .unwrap();
+        assert!(rows(&pending.view).is_empty());
+        let view = core.discard(pending.token).unwrap();
+        assert_eq!(rows(&view), before);
+        assert_eq!(debug_counts(&core), (1, 0));
+    }
+
+    #[test]
+    fn update_validate_and_undo_delete_flow_through_session() {
+        let core = core_at(d(2027, 1, 6));
+        let rent_id = add_rent(&core);
+        let item = find_row(&core.refresh().unwrap(), &rent_id).item.clone();
+        let renamed = core
+            .submit(Command::UpdateItem {
+                item_id: item.id.clone(),
+                patch: ItemPatch {
+                    name: Some("Apartment".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let outcome = core.commit(renamed.token).unwrap();
+        let row = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item.id)
+            .unwrap();
+        assert_eq!(row.item.name, "Apartment");
+
+        let deleted = core
+            .submit(Command::DeleteItem {
+                item_id: item.id.clone(),
+            })
+            .unwrap();
+        let outcome = core.commit(deleted.token).unwrap();
+        assert_eq!(
+            outcome.undo.as_ref().unwrap().item_id.as_deref(),
+            Some(item.id.as_str())
+        );
+        let restored = core
+            .submit(Command::UndoDelete {
+                item_id: item.id.clone(),
+            })
+            .unwrap();
+        let outcome = core.commit(restored.token).unwrap();
+        let row = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item.id)
+            .unwrap();
+        assert_eq!(row.item.name, "Apartment");
+        assert!(!row.item.deleted);
+    }
+
+    #[test]
+    fn date_quick_actions_use_core_calendar_math() {
+        assert_eq!(
+            quick_date(
+                QuickDateAction::PlusMonth,
+                d(2027, 1, 31),
+                31,
+                RepeatRule::Monthly,
+                d(2027, 1, 1)
+            )
+            .unwrap(),
+            d(2027, 2, 28)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::PlusMonth,
+                d(2028, 1, 31),
+                31,
+                RepeatRule::Monthly,
+                d(2028, 1, 1)
+            )
+            .unwrap(),
+            d(2028, 2, 29)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::PlusWeek,
+                d(2027, 1, 31),
+                31,
+                RepeatRule::Monthly,
+                d(2027, 1, 1)
+            )
+            .unwrap(),
+            d(2027, 2, 7)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::AnchorDay,
+                d(2027, 1, 10),
+                31,
+                RepeatRule::Monthly,
+                d(2027, 2, 10)
+            )
+            .unwrap(),
+            d(2027, 2, 28)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::AnchorDay,
+                d(2027, 1, 10),
+                31,
+                RepeatRule::Monthly,
+                d(2027, 2, 28)
+            )
+            .unwrap(),
+            d(2027, 2, 28)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::AnchorDay,
+                d(2027, 1, 4),
+                5,
+                RepeatRule::Weekly,
+                d(2027, 1, 6)
+            )
+            .unwrap(),
+            d(2027, 1, 8)
+        );
+        assert_eq!(
+            quick_date(
+                QuickDateAction::AnchorDay,
+                d(2028, 2, 29),
+                29,
+                RepeatRule::Yearly,
+                d(2029, 3, 1)
+            )
+            .unwrap(),
+            d(2030, 2, 28)
+        );
+    }
+
+    #[test]
+    fn suggestions_default_to_last_used_type_after_first_add() {
+        let core = core_at(d(2027, 1, 6));
+        assert_eq!(
+            core.suggest("Groceries".into()).unwrap().item_type,
+            ItemType::Bill
+        );
+        let p = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "Car Loan".into(),
+                    amount_input: "100".into(),
+                    due_date: d(2027, 1, 6),
+                    item_type: ItemType::Loan,
+                    repeat_rule: RepeatRule::Monthly,
+                    installments: Some(InstallmentInput { paid: 1, total: 2 }),
+                    amount_mode: None,
+                },
+            })
+            .unwrap();
+        core.commit(p.token).unwrap();
+        let suggestion = core.suggest("Groceries".into()).unwrap();
+        assert_eq!(suggestion.item_type, ItemType::Loan);
+        assert_eq!(suggestion.repeat_rule, RepeatRule::Monthly);
+        assert_eq!(
+            core.suggest("Weekly rent".into()).unwrap().item_type,
+            ItemType::Bill
+        );
+        assert_eq!(
+            core.suggest("Weekly rent".into()).unwrap().repeat_rule,
+            RepeatRule::Weekly
+        );
+    }
+
+    #[test]
+    fn item_details_and_history_reflect_committed_state() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        let item = find_row(&core.refresh().unwrap(), &rent_id).item.clone();
+        let pay = core
+            .submit(Command::MarkPaid {
+                item_id: item.id.clone(),
+                amount_input: Some("5000".into()),
+                command_id: None,
+            })
+            .unwrap();
+        let outcome = core.commit(pay.token).unwrap();
+        let row = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item.id)
+            .unwrap();
+        assert_eq!(row.item.amount_cents, 1_000_000);
+        assert_eq!(row.item.due_date, d(2027, 1, 6));
+
+        let details = core.item_details(item.id.clone()).unwrap();
+        assert_eq!(details.payments.len(), 1);
+        assert!(details.payments[0].can_undo);
+        assert!(details.repeat_detail.contains("day 6"));
+        assert!(details.amount_mode_detail.contains("Estimate"));
+        let history = core.history(None).unwrap();
+        assert_eq!(history.total_count, 1);
+        assert_eq!(history.payments[0].item_name, "Rent");
+    }
+
+    #[test]
+    fn changing_installment_progress_through_update_archives_and_reopens() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        let item = find_row(&core.refresh().unwrap(), &rent_id).item.clone();
+        let set = core
+            .submit(Command::UpdateItem {
+                item_id: item.id.clone(),
+                patch: ItemPatch {
+                    installments: Some(InstallmentUpdate::Set(InstallmentInput {
+                        paid: 1,
+                        total: 1,
+                    })),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let outcome = core.commit(set.token).unwrap();
+        let row = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.id == item.id)
+            .unwrap();
+        assert!(row.item.archived);
+        assert_eq!(row.section, SectionKind::Completed);
+    }
+}
