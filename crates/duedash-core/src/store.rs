@@ -212,7 +212,7 @@ pub fn load_item(conn: &Connection, id: &str) -> CoreResult<Option<Item>> {
     raw.map(RawItem::into_item).transpose()
 }
 
-fn insert_item(conn: &Connection, item: &Item) -> CoreResult<()> {
+pub(crate) fn insert_item(conn: &Connection, item: &Item) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO items (id, name, item_type, amount_cents, full_amount_cents, due_date,
              repeat_rule, anchor_day, installments_paid, installments_total, amount_mode,
@@ -291,7 +291,7 @@ fn check_revision(item: &Item, expected: Option<i64>) -> CoreResult<i64> {
     Ok(expected)
 }
 
-fn insert_command(
+pub(crate) fn insert_command(
     conn: &Connection,
     command_id: &str,
     kind: &str,
@@ -329,7 +329,7 @@ fn prior_command(
     .map_err(db_err)
 }
 
-fn set_preference(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
+pub(crate) fn set_preference(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO preferences (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -406,13 +406,13 @@ impl RawPayment {
     }
 }
 
-fn insert_payment(conn: &Connection, payment: &PaymentRecord) -> CoreResult<()> {
+pub(crate) fn insert_payment(conn: &Connection, payment: &PaymentRecord) -> CoreResult<()> {
     let before =
         serde_json::to_string(&payment.before).map_err(|e| CoreError::storage(e.to_string()))?;
     conn.execute(
         "INSERT INTO payments (id, item_id, amount_cents, paid_on, settled_due_date, kind,
              item_before, command_id, undone)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             payment.id,
             payment.item_id,
@@ -422,6 +422,7 @@ fn insert_payment(conn: &Connection, payment: &PaymentRecord) -> CoreResult<()> 
             payment.kind.as_db(),
             before,
             payment.command_id,
+            i64::from(payment.undone),
         ],
     )
     .map_err(db_err)?;

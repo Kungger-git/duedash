@@ -250,6 +250,50 @@ impl DueDash {
         let session = self.lock()?;
         Ok(suggest_from_name(&name, last_used_type(&session.conn)?))
     }
+
+    /// Parses and validates a sheet CSV without writing; shown before Import is confirmed.
+    pub fn preview_import(&self, csv_text: String) -> CoreResult<crate::import::ImportPreview> {
+        crate::import::preview(&csv_text)
+    }
+
+    /// Appends valid rows from the CSV in one transaction, then returns the refreshed view
+    /// and the list of skipped rows.
+    pub fn commit_import(&self, csv_text: String) -> CoreResult<crate::import::ImportOutcome> {
+        let mut session = self.lock()?;
+        if !session.pending.is_empty() {
+            return Err(CoreError::conflict(
+                "Finish saving your changes before importing.",
+            ));
+        }
+        let result = crate::import::commit_import(&mut session.conn, &csv_text)?;
+        let view = session.view()?;
+        Ok(crate::import::ImportOutcome { result, view })
+    }
+
+    /// Sheet-compatible CSV of every live item (installments use a `(paid/total)` suffix).
+    pub fn export_csv(&self) -> CoreResult<String> {
+        let session = self.lock()?;
+        crate::import::export_csv(&session.conn)
+    }
+
+    /// Checksummed logical JSON backup. Theme and biometric settings stay device-local.
+    pub fn export_backup(&self) -> CoreResult<String> {
+        let session = self.lock()?;
+        crate::backup::export_backup(&session.conn)
+    }
+
+    /// Replaces all local data with a validated backup in one transaction. Device-local
+    /// theme and biometric lock settings are left untouched.
+    pub fn restore_backup(&self, backup: String) -> CoreResult<HomeView> {
+        let mut session = self.lock()?;
+        if !session.pending.is_empty() {
+            return Err(CoreError::conflict(
+                "Finish saving your changes before restoring.",
+            ));
+        }
+        let query = session.query.clone();
+        crate::backup::restore_and_build_view(&mut session.conn, &backup, &query)
+    }
 }
 
 impl Session {
@@ -1043,5 +1087,114 @@ mod tests {
             .unwrap();
         assert!(row.item.archived);
         assert_eq!(row.section, SectionKind::Completed);
+    }
+
+    #[test]
+    fn import_export_backup_restore_flow_through_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flow.db");
+        let path = path.to_str().unwrap().to_string();
+        let core = DueDash::new(path).unwrap();
+        core.set_query(HomeQuery::new(d(2027, 1, 20), TypeFilter::All))
+            .unwrap();
+
+        let csv = "Name,Amount,Due Date,Type\nRent,15000,1/6/2027,Bill\nCar Loan (31/36),20000,1/25/2027,Loan\nBroken,oops,1/1/2027,Bill\n";
+        let preview = core.preview_import(csv.into()).unwrap();
+        assert_eq!(preview.valid_count, 2);
+        assert_eq!(preview.invalid_count, 1);
+        assert_eq!(core.refresh().unwrap().totals.active_count, 0);
+
+        let outcome = core.commit_import(csv.into()).unwrap();
+        assert_eq!(outcome.result.imported_count, 2);
+        assert_eq!(outcome.result.skipped_count, 1);
+        assert_eq!(outcome.view.totals.outstanding_cents, 3_500_000);
+        assert_eq!(outcome.view.totals.overdue_cents, 1_500_000);
+
+        let item_id = outcome
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|row| row.item.name == "Car Loan")
+            .unwrap()
+            .item
+            .id
+            .clone();
+        let paid = core
+            .submit(Command::MarkPaid {
+                item_id: item_id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let paid_outcome = core.commit(paid.token).unwrap();
+        assert!(paid_outcome.failure.is_none());
+        assert_eq!(paid_outcome.view.totals.outstanding_cents, 3_500_000);
+
+        let exported_csv = core.export_csv().unwrap();
+        assert!(exported_csv.contains("Car Loan (32/36)"));
+        assert_eq!(core.preview_import(exported_csv).unwrap().valid_count, 2);
+
+        let backup = core.export_backup().unwrap();
+        let summary = crate::backup::inspect_backup(&backup).unwrap();
+        assert_eq!(summary.items_count, 2);
+        assert_eq!(summary.payments_count, 1);
+
+        let other_path_dir = tempfile::tempdir().unwrap();
+        let other_path = other_path_dir.path().join("other.db");
+        let other_path = other_path.to_str().unwrap().to_string();
+        let other = DueDash::new(other_path).unwrap();
+        other
+            .set_query(HomeQuery::new(d(2027, 1, 20), TypeFilter::All))
+            .unwrap();
+        // Persistent query is set before restore and must be reused.
+        let view = other.restore_backup(backup.clone()).unwrap();
+        assert_eq!(view.totals.outstanding_cents, 3_500_000);
+        assert!(
+            view.sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .any(|row| row.item.name == "Car Loan" && row.item.installments_paid == Some(32))
+        );
+        assert_eq!(other.history(None).unwrap().total_count, 1);
+
+        // A second restore of the same backup is deterministic and matches.
+        let view_again = other.restore_backup(backup).unwrap();
+        assert_eq!(view_again, view);
+
+        // Malformed backup leaves the current data untouched.
+        let err = other
+            .restore_backup("{\"format\":\"duedash-backup\"}".into())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Restore { .. }));
+        assert_eq!(other.refresh().unwrap().totals.outstanding_cents, 3_500_000);
+        let _ = core.export_backup().unwrap();
+    }
+
+    #[test]
+    fn import_and_restore_rejected_while_an_optimistic_change_is_pending() {
+        let core = core_at(d(2027, 1, 6));
+        let rent_id = add_rent(&core);
+        let pending = core
+            .submit(Command::MarkPaid {
+                item_id: rent_id,
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let csv = "Name,Amount,Due Date,Type\nInternet,1000,1/8/2027,Bill\n";
+        assert!(matches!(
+            core.commit_import(csv.into()),
+            Err(CoreError::Conflict { .. })
+        ));
+        let backup = core.export_backup().unwrap();
+        assert!(matches!(
+            core.restore_backup(backup),
+            Err(CoreError::Conflict { .. })
+        ));
+        // The pending overlay is still intact and can commit normally.
+        let outcome = core.commit(pending.token).unwrap();
+        assert!(outcome.failure.is_none());
+        assert_eq!(core.history(None).unwrap().total_count, 1);
     }
 }

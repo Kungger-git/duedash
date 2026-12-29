@@ -12,10 +12,15 @@
 - **M2 — pure transitions and SQLite store (done):** atomic full/partial payments, installment increment/archive, anchored monthly/yearly clamping, weekly advance, amount modes (Fixed/Estimate/Statement), undo restoring every field, soft delete/undelete, payment history with latest-only undo, migration v0→v1 with `PRAGMA user_version`, revision CAS, idempotent command log, single-transaction commits, and the app-scoped `DueDash` session with optimistic `submit`/`commit`/`discard`/`refresh`, conflict rollback and date quick chips.
   - Tests: 76 Rust unit tests + 5 proptest properties (totals equal active sums, full payments advance monotonically, undo restores state, amount round-trips, payment bounds).
 
+- **M3 — CSV import/export and backup/restore (done):**
+  - CSV preview/commit keeps row order and reports malformed rows with 1-based row numbers; accepts optional header, `₱`/comma amounts, strict `M/D/YYYY`, types, and `(paid/total)` suffixes; masks 8+ digit runs before preview/storage; appends every valid row without dedupe in one transaction; import does not change last-used type.
+  - CSV export writes `Name,Amount,Due Date,Type` with `(paid/total)` suffixes, plain editable amounts, `M/D/YYYY` dates; excludes soft-deleted items and round-trips names/amounts/dates/types/installments.
+  - Backup is versioned (`duedash-backup` v1) pretty JSON with SHA-256 checksum over the canonical payload; includes live items, payments (oldest first, including undo snapshots/undone flags) and app preferences; excludes soft-deleted items/payments and device-local theme/biometric settings. Restore validates format/version/checksum/fields/references, then replaces items/payments/commands/preferences in one immediate transaction; stale restored payment command IDs conflict rather than replay. `preview_backup_restore` exposes counts for the confirmation sheet.
+  - Session methods `preview_import`, `commit_import`, `export_csv`, `export_backup`, `restore_backup` reject import/restore while an optimistic change is pending.
+
 ## Next
 
-- **M3 — import/export/backup in Rust:** CSV import parsing/preview/commit with optional card masking and malformed-row reporting, CSV export, versioned checksummed JSON backup/restore, plus property tests.
-- **M4 — UniFFI bridge + Gradle native build:** generate Kotlin bindings and build `arm64-v8a`/`x86_64` `.so` via cargo-ndk as part of the Gradle build.
+- **M4 — UniFFI bridge + Gradle native build:** generate Kotlin bindings and build `arm64-v8a`/`x86_64` `.so` via cargo-ndk as part of the Gradle build, then verify a Kotlin call into the core under Robolectric/unit test.
 
 ## Decisions
 
@@ -28,4 +33,5 @@
 
 - 2026-12-29 M0: `cargo test --workspace` pass; `cargo clippy --workspace --all-targets -- -D warnings` pass (unused-dependency warnings only in M0 skeleton; `csv` remains unused until M3); `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL.
 - 2026-12-29 M1+M2: `cargo fmt --all`; `cargo test --workspace` pass (76 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass (only the `csv` unused-dependency manifest warning remains, planned for M3).
+- 2026-12-29 M3: `cargo fmt --all`; `cargo test --workspace` pass (99 unit + 5 proptest); `cargo clippy --workspace --all-targets -- -D warnings` pass; `./gradlew --no-daemon test lint assembleDebug` BUILD SUCCESSFUL (16 s). Added `sha2 0.11.3`.
 - Toolchain used: `~/.local/share/wol-toolchain/jdk17` and `~/.local/share/wol-toolchain/android-sdk` (no system JDK/SDK).
