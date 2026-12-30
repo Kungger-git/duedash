@@ -88,7 +88,6 @@ fun DueDashRoot(
     val lifecycleOwner = lockLifecycleOwner ?: LocalLifecycleOwner.current
     var unlocked by remember { mutableStateOf(false) }
     var lockError by remember { mutableStateOf<String?>(null) }
-    var autoPromptDone by remember { mutableStateOf(false) }
     var promptNonce by remember { mutableIntStateOf(0) }
     var promptInFlight by remember { mutableStateOf(false) }
     val runner = promptBiometrics ?: remember(context) { defaultBiometricRunner(context) }
@@ -108,15 +107,18 @@ fun DueDashRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> {
+                Lifecycle.Event.ON_RESUME -> {
                     biometricsAvailable = runner.isAvailable(context)
+                    // Prompt only once the host is resumed. BiometricPrompt silently
+                    // ignores requests made while stopped/state-saved, which used to
+                    // leave promptInFlight stuck and swallowed the Unlock tap later.
                     if (currentLockActive && !currentUnlocked) promptNonce += 1
                 }
                 Lifecycle.Event.ON_STOP -> {
                     if (currentLockActive) {
                         unlocked = false
                         lockError = null
-                        autoPromptDone = false
+                        promptInFlight = false
                     }
                 }
                 else -> Unit
@@ -151,8 +153,9 @@ fun DueDashRoot(
     }
 
     LaunchedEffect(lockActive, unlocked, promptNonce) {
-        if (lockActive && !unlocked && !autoPromptDone) {
-            autoPromptDone = true
+        if (lockActive && !unlocked &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        ) {
             startUnlockPrompt()
         }
     }

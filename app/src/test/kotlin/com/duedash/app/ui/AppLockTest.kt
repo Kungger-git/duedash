@@ -121,6 +121,7 @@ class AppLockTest {
 
         fun foreground() {
             registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
     }
 
@@ -259,6 +260,8 @@ class AppLockTest {
         lifecycleOwner.background()
         idleMain()
         waitFor { hasTag("lock-screen") && !hasText("Rent") }
+        // A stopped host must not start a prompt: BiometricPrompt would silently drop it.
+        assertEquals(0, runner.pending.size)
         lifecycleOwner.foreground()
         idleMain()
         waitFor { runner.pending.size == 1 }
