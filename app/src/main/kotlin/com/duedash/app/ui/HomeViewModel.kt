@@ -134,6 +134,8 @@ sealed interface UiEvent {
     data object UndoRestored : UiEvent
 }
 
+private const val PAY_DOUBLE_TAP_WINDOW_NANOS = 700_000_000L
+
 /**
  * Serializes every core operation through one mutex so optimistic predictions and their
  * commits are applied in strict submission order. Each mutating action paints the
@@ -197,11 +199,25 @@ class HomeViewModel(
     }
 
     /** One-tap Pay (or swipe right): settles the full outstanding amount. */
-    fun pay(itemId: String) = run(Command.MarkPaid(itemId, null, null))
+    private val lastPayAtNanos = mutableMapOf<String, Long>()
+
+    /**
+     * Input-level double-tap guard: a second tap on the same item before the first
+     * optimistic cycle update has painted is ignored instead of paying twice.
+     */
+    private fun payOnce(itemId: String, command: Command) {
+        val now = System.nanoTime()
+        val previous = lastPayAtNanos[itemId]
+        if (previous != null && now - previous < PAY_DOUBLE_TAP_WINDOW_NANOS) return
+        lastPayAtNanos[itemId] = now
+        run(command)
+    }
+
+    fun pay(itemId: String) = payOnce(itemId, Command.MarkPaid(itemId, null, null))
 
     /** Partial payment from the amount sheet; the core decides partial vs full. */
     fun payAmount(itemId: String, amountInput: String) =
-        run(Command.MarkPaid(itemId, amountInput, null))
+        payOnce(itemId, Command.MarkPaid(itemId, amountInput, null))
 
     /** Swipe left: soft deletes with an Undo offer. */
     fun delete(itemId: String) = run(Command.DeleteItem(itemId))
@@ -218,13 +234,25 @@ class HomeViewModel(
     }
 
     fun toggleExpanded(itemId: String) {
-        if (_state.value.expandedItemId == itemId) {
-            _state.update { it.copy(expandedItemId = null, details = null) }
-            return
-        }
+        if (_state.value.expandedItemId == itemId) collapseExpanded() else expandItem(itemId)
+    }
+
+    /** Expands a row into the shared-element detail view and loads its full details. */
+    fun expandItem(itemId: String) {
+        if (_state.value.expandedItemId == itemId) return
         _state.update { it.copy(expandedItemId = itemId, details = null) }
         viewModelScope.launch {
             mutex.withLock { refreshDetailsLocked() }
+        }
+    }
+
+    /**
+     * Reverses the row expansion (Back, predictive back or swipe-down). Details are kept
+     * so the closing transition can keep painting the same fields.
+     */
+    fun collapseExpanded() {
+        _state.update { current ->
+            if (current.expandedItemId == null) current else current.copy(expandedItemId = null)
         }
     }
 
@@ -531,6 +559,8 @@ class HomeViewModel(
                         current.copy(
                             activeSheet = if (current.activeSheet == ActiveSheet.Edit(itemId)) null else current.activeSheet,
                             editForms = current.editForms - itemId,
+                            expandedItemId = current.expandedItemId.takeUnless { it == itemId },
+                            details = current.details?.takeUnless { it.row.item.id == itemId },
                         )
                     }
                 }

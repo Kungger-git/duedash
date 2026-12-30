@@ -9,6 +9,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:label="@string/app_name"
+        android:enableOnBackInvokedCallback="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.DueDash">
         <activity

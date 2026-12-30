@@ -1,8 +1,17 @@
 package com.duedash.app.ui
 
+import androidx.navigationevent.DirectNavigationEventInput
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventDispatcher
+import androidx.navigationevent.NavigationEventDispatcherOwner
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +24,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextRange
@@ -31,6 +41,7 @@ import com.duedash.core.RepeatRule
 import com.duedash.core.TypeFilter
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
@@ -137,17 +148,32 @@ class HomeScreenTest {
         throw AssertionError("Text not shown: $text")
     }
 
-    private fun showHome() {
+    private fun showHome(
+        theme: ThemeMode = ThemeMode.DARK,
+        reducedMotion: Boolean = false,
+        backDispatcher: NavigationEventDispatcher? = null,
+    ) {
         viewModel = HomeViewModel(repository)
         compose.setContent {
-            DueDashTheme(ThemeMode.DARK) {
-                HomeScreen(
-                    viewModel = viewModel,
-                    isDark = true,
-                    onToggleTheme = {},
-                    onOpenHistory = {},
-                    onOpenSettings = {},
-                )
+            val dispatcher = remember(backDispatcher) {
+                backDispatcher ?: NavigationEventDispatcher()
+            }
+            val backOwner = remember(dispatcher) {
+                object : NavigationEventDispatcherOwner {
+                    override val navigationEventDispatcher: NavigationEventDispatcher = dispatcher
+                }
+            }
+            CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides backOwner) {
+                DueDashTheme(theme) {
+                    HomeScreen(
+                        viewModel = viewModel,
+                        isDark = theme == ThemeMode.DARK,
+                        onToggleTheme = {},
+                        onOpenHistory = {},
+                        onOpenSettings = {},
+                        reducedMotion = reducedMotion,
+                    )
+                }
             }
         }
         compose.waitForIdle()
@@ -535,5 +561,88 @@ class HomeScreenTest {
         compose.onNodeWithTag("form-installments-total").assertExists()
         // Installments switch the default amount mode from Statement to Fixed.
         compose.onNodeWithTag("form-mode-FIXED").assertIsSelected()
+    }
+
+    @Test
+    fun detailBackAndSwipeDownReverseExpansionPreservingScroll() {
+        repeat(10) { index ->
+            seed(addItem("Bill $index", "${100 + index}", CivilDate(2027, 2, 1 + index)))
+        }
+        val dispatcher = NavigationEventDispatcher()
+        showHome(backDispatcher = dispatcher)
+        val input = DirectNavigationEventInput()
+        dispatcher.addInput(input)
+        val id = rowFor("Bill 9").item.id
+        compose.onNodeWithTag("home-list").performScrollToNode(hasTestTag("row-$id"))
+        compose.waitForIdle()
+        val before = compose.onNodeWithTag("row-$id").fetchSemanticsNode().boundsInWindow
+
+        compose.onNodeWithTag("row-$id").performClick()
+        waitForState { it.expandedItemId == id && it.details?.row?.item?.id == id }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertIsDisplayed()
+        compose.onNodeWithTag("detail-scrim").assertIsDisplayed()
+
+        // A completed predictive-back gesture reverses the expansion.
+        compose.runOnIdle {
+            input.backStarted(NavigationEvent(NavigationEvent.EDGE_LEFT, 0.2f, 0f, 0f, 0L))
+            input.backProgressed(NavigationEvent(NavigationEvent.EDGE_LEFT, 0.6f, 0f, 0f, 0L))
+            input.backCompleted()
+        }
+        waitForState { it.expandedItemId == null }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertDoesNotExist()
+        compose.onNodeWithTag("detail-scrim").assertDoesNotExist()
+        val afterBack = compose.onNodeWithTag("row-$id").fetchSemanticsNode().boundsInWindow
+        assertEquals(before.top, afterBack.top, 0.5f)
+
+        compose.onNodeWithTag("row-$id").performClick()
+        waitForState { it.expandedItemId == id && it.details?.row?.item?.id == id }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").performTouchInput { swipeDown() }
+        waitForState { it.expandedItemId == null }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertDoesNotExist()
+        val afterSwipe = compose.onNodeWithTag("row-$id").fetchSemanticsNode().boundsInWindow
+        assertEquals(before.top, afterSwipe.top, 0.5f)
+    }
+
+    @Test
+    fun reducedMotionExpandsWithShortCrossFadeInLightTheme() {
+        seed(addItem("Internet", "1299.50", CivilDate(2027, 1, 22)))
+        showHome(theme = ThemeMode.LIGHT, reducedMotion = true)
+        val id = rowFor("Internet").item.id
+
+        compose.onNodeWithTag("row-$id").performClick()
+        waitForState { it.expandedItemId == id && it.details?.row?.item?.id == id }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertIsDisplayed()
+        compose.onNodeWithTag("detail-scrim").assertIsDisplayed()
+        compose.onNodeWithTag("detail-due-$id").assertIsDisplayed()
+        compose.onNodeWithTag("detail-pay").assertIsDisplayed()
+
+        compose.onNodeWithTag("detail-back").performClick()
+        waitForState { it.expandedItemId == null }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertDoesNotExist()
+    }
+
+    @Test
+    fun doubleTapPayRecordsSinglePayment() {
+        seed(addItem("Rent", "15000", CivilDate(2027, 1, 6)))
+        showHome()
+        val id = rowFor("Rent").item.id
+
+        compose.onNodeWithTag("pay-$id").performTouchInput { doubleClick() }
+        waitForState { state ->
+            state.view?.sections?.flatMap { it.rows }
+                ?.firstOrNull { it.item.id == id }
+                ?.item?.dueDate == CivilDate(2027, 2, 6)
+        }
+        compose.waitForIdle()
+        val payments = runBlocking {
+            repository.history(id).payments.count { it.itemId == id && !it.undone }
+        }
+        assertEquals(1, payments)
     }
 }

@@ -23,6 +23,7 @@ import com.duedash.app.data.ThemeMode
 import com.duedash.app.ui.theme.DueDashTheme
 import com.duedash.core.CivilDate
 import com.duedash.core.Command
+import com.duedash.core.InstallmentInput
 import com.duedash.core.ItemDraft
 import com.duedash.core.ItemType
 import com.duedash.core.RepeatRule
@@ -116,6 +117,7 @@ class AcceptanceTest(private val theme: ThemeMode) {
         due: CivilDate,
         type: ItemType = ItemType.BILL,
         repeat: RepeatRule = RepeatRule.MONTHLY,
+        installments: InstallmentInput? = null,
     ) {
         runBlocking {
             val pending = repository.submit(
@@ -126,7 +128,7 @@ class AcceptanceTest(private val theme: ThemeMode) {
                         dueDate = due,
                         itemType = type,
                         repeatRule = repeat,
-                        installments = null,
+                        installments = installments,
                         amountMode = null,
                     ),
                 ),
@@ -255,6 +257,46 @@ class AcceptanceTest(private val theme: ThemeMode) {
 
         assertEquals(2, taps)
         compose.onNodeWithText("Jan 25, 2027").assertIsDisplayed()
+    }
+
+    @Test
+    fun expansionShowsTravelingDetailsTabsAndPinnedPay() {
+        seed("Internet", "1299.50", CivilDate(2027, 1, 22), installments = InstallmentInput(1, 6))
+        showHome()
+        val id = row("Internet").item.id
+
+        tap(compose.onNodeWithTag("row-$id"))
+        waitForState { it.expandedItemId == id && it.details?.row?.item?.id == id }
+        compose.waitForIdle()
+        compose.onNodeWithTag("detail-overlay").assertIsDisplayed()
+        compose.onNodeWithTag("detail-scrim").assertIsDisplayed()
+        compose.onNodeWithTag("detail-name-$id").assertTextContains("Internet")
+        compose.onNodeWithTag("detail-amount-$id").assertTextContains("₱1,299.50")
+        compose.onNodeWithTag("detail-due-$id").assertTextContains("Jan 22, 2027")
+        compose.onNodeWithTag("detail-type").assertTextContains("Bill")
+        compose.onNodeWithTag("detail-repeat").assertTextContains("Monthly", substring = true)
+        compose.onNodeWithTag("detail-amount-mode").assertIsDisplayed()
+        compose.onNodeWithTag("detail-installments").assertTextContains("1 of 6 paid")
+        compose.onNodeWithTag("detail-pay").assertIsDisplayed()
+
+        tap(compose.onNodeWithTag("detail-tab-history"))
+        compose.onNodeWithTag("detail-history").assertIsDisplayed()
+        compose.onNodeWithText("Payment history").assertIsDisplayed()
+        compose.onNodeWithText("No payments yet.").assertIsDisplayed()
+        tap(compose.onNodeWithTag("detail-tab-overview"))
+        compose.onNodeWithTag("detail-overview").assertIsDisplayed()
+
+        // Pinned Pay is reachable without scrolling and records one payment here.
+        tap(compose.onNodeWithTag("detail-pay"))
+        waitForState { it.details?.payments?.isNotEmpty() == true }
+        assertEquals(1L, viewModel.state.value.details?.paymentCount)
+
+        // Editor entry points are still direct from the row.
+        tap(compose.onNodeWithTag("detail-back"))
+        waitForState { it.expandedItemId == null }
+        tap(compose.onNodeWithTag("amount-$id"))
+        waitForState { it.activeSheet is ActiveSheet.Edit && it.editForms[id] != null }
+        compose.onNodeWithTag("form-amount").assertTextContains("1299.50")
     }
 
     @Test
