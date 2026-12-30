@@ -3,15 +3,19 @@ package com.duedash.app.ui
 import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
+import com.duedash.app.data.AppLogo
 import com.duedash.app.data.DueDashRepository
 import com.duedash.app.data.SettingsRepository
 import com.duedash.app.data.ThemeMode
@@ -53,7 +57,10 @@ class DueDashRootTest {
         tempDir = Files.createTempDirectory("duedash-root").toFile()
         repository = DueDashRepository(File(tempDir, "duedash.db").absolutePath, clock = { today })
         settings = SettingsRepository(ApplicationProvider.getApplicationContext())
-        runBlocking { settings.setThemeMode(ThemeMode.DARK) }
+        runBlocking {
+            settings.setThemeMode(ThemeMode.DARK)
+            settings.setLogo(AppLogo.default)
+        }
     }
 
     @After
@@ -120,6 +127,42 @@ class DueDashRootTest {
 
     private fun themeMode(): ThemeMode = runBlocking {
         withTimeout(5_000) { settings.themeMode.first { true } }
+    }
+
+    private fun logo(): AppLogo = runBlocking {
+        withTimeout(5_000) { settings.logo.first { true } }
+    }
+
+    @Test
+    fun logoSelectionPersistsAndSwitchesVariantWithTheme() {
+        showRoot()
+
+        // DashD is the default logo in dark mode.
+        compose.onNodeWithTag("app-logo-DASH_D-dark").assertExists()
+
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("logo-DASH_D").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("logo-PESO_COIN").performScrollTo().performClick()
+        waitFor { logo() == AppLogo.PESO_COIN }
+        compose.onNodeWithTag("logo-PESO_COIN").assertIsSelected()
+        compose.onNodeWithTag("logo-PESO_COIN-dark", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("settings-back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("app-logo-PESO_COIN-dark").assertExists()
+
+        // Switching to light keeps the chosen logo but swaps artwork immediately.
+        compose.onNodeWithTag("theme-toggle").performClick()
+        waitFor { themeMode() == ThemeMode.LIGHT }
+        waitFor {
+            compose.onAllNodesWithTag("app-logo-PESO_COIN-light").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("app-logo-PESO_COIN-light").assertExists()
+
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("logo-PESO_COIN-light", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("logo-PESO_COIN").assertIsSelected()
     }
 
     @Test

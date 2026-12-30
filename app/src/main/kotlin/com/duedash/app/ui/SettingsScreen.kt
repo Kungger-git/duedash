@@ -1,6 +1,7 @@
 package com.duedash.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -32,11 +34,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.duedash.app.data.AppLogo
 import com.duedash.app.data.ThemeMode
 import com.duedash.app.ui.theme.LocalDueDashPalette
 
@@ -45,6 +50,8 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
     onBack: () -> Unit,
+    logo: AppLogo = AppLogo.default,
+    onLogo: (AppLogo) -> Unit = {},
     onImportFromSheet: () -> Unit = {},
     onExportCsv: () -> Unit = {},
     onBackup: () -> Unit = {},
@@ -129,6 +136,47 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "Dark is the default. Light switches immediately from the header. System follows your phone's day/night setting. This choice stays on this device and is not included in backups.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = "App logo",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, palette.cardBorder),
+            ) {
+                Column(modifier = Modifier.selectableGroup()) {
+                    AppLogo.entries.forEachIndexed { index, option ->
+                        if (index > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .height(1.dp)
+                                    .background(palette.cardBorder),
+                            )
+                        }
+                        LogoOptionRow(
+                            logo = option,
+                            selected = logo == option,
+                            isDark = palette.isDark,
+                            onSelect = { onLogo(option) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Shown in the app header, lock screen and phone launcher. Light mode uses the light variant of your chosen logo. This choice stays on this device and is not included in backups.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -297,6 +345,45 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@Composable
+private fun LogoOptionRow(
+    logo: AppLogo,
+    selected: Boolean,
+    isDark: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .selectable(
+                selected = selected,
+                onClick = onSelect,
+                role = Role.RadioButton,
+            )
+            .testTag("logo-${logo.name}")
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(logo.drawableRes(isDark)),
+            contentDescription = null,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .testTag("logo-${logo.name}-${if (isDark) "dark" else "light"}"),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = logo.title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        RadioButton(selected = selected, onClick = null)
     }
 }
 

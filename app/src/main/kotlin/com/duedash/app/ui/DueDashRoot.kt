@@ -47,6 +47,7 @@ import com.duedash.app.background.openBiometricSettings
 import com.duedash.app.data.Documents
 import com.duedash.app.data.SettingsRepository
 import com.duedash.app.data.ThemeMode
+import com.duedash.app.data.AppLogo
 import com.duedash.app.ui.theme.DueDashTheme
 import com.duedash.app.ui.theme.isDarkTheme
 import kotlinx.coroutines.launch
@@ -73,6 +74,7 @@ fun DueDashRoot(
     lockLifecycleOwner: LifecycleOwner? = null,
 ) {
     val themeMode by settings.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
+    val logo by settings.logo.collectAsStateWithLifecycle(initialValue = AppLogo.default)
     val storedLockEnabled by settings.appLockEnabled.collectAsStateWithLifecycle(initialValue = null)
     val dark = isDarkTheme(themeMode)
     var screenName by rememberSaveable { mutableStateOf(AppScreen.HOME.name) }
@@ -304,6 +306,7 @@ fun DueDashRoot(
 
             lockActive && !unlocked -> {
                 AppLockScreen(
+                    logo = logo,
                     error = lockError,
                     biometricsAvailable = biometricsAvailable,
                     onUnlock = {
@@ -323,6 +326,7 @@ fun DueDashRoot(
                 AppScreen.HOME -> HomeScreen(
                     viewModel = viewModel,
                     isDark = dark,
+                    logo = logo,
                     onToggleTheme = {
                         scope.launch {
                             settings.setThemeMode(if (dark) ThemeMode.LIGHT else ThemeMode.DARK)
@@ -362,6 +366,8 @@ fun DueDashRoot(
                     SettingsScreen(
                         themeMode = themeMode,
                         onThemeMode = { mode -> scope.launch { settings.setThemeMode(mode) } },
+                        logo = logo,
+                        onLogo = { selected -> scope.launch { settings.setLogo(selected) } },
                         onBack = { screenName = AppScreen.HOME.name },
                         onImportFromSheet = launchImport,
                         onExportCsv = launchExportCsv,

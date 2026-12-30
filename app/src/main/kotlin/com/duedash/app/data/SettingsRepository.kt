@@ -41,6 +41,17 @@ class SettingsRepository(context: Context) {
         store.edit { prefs -> prefs[THEME_KEY] = mode.name }
     }
 
+    /** Selected app logo; the dark/light artwork is resolved from the active theme. */
+    val logo: Flow<AppLogo> = store.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map { prefs -> AppLogo.fromStored(prefs[LOGO_KEY]) }
+
+    suspend fun setLogo(logo: AppLogo) {
+        store.edit { prefs -> prefs[LOGO_KEY] = logo.name }
+    }
+
     /**
      * Optional app lock (off by default). When enabled, widget and notification text
      * hide peso amounts until the user unlocks the app.
@@ -57,6 +68,7 @@ class SettingsRepository(context: Context) {
 
     private companion object {
         val THEME_KEY = stringPreferencesKey("theme_mode")
+        val LOGO_KEY = stringPreferencesKey("app_logo")
         val APP_LOCK_KEY = booleanPreferencesKey("app_lock_enabled")
     }
 }

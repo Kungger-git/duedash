@@ -31,6 +31,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -102,6 +103,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -119,6 +121,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.duedash.app.data.AppLogo
 import com.duedash.app.ui.theme.LocalDueDashPalette
 import com.duedash.app.ui.theme.badgeColors
 import com.duedash.core.CivilDate
@@ -155,6 +158,7 @@ private fun expansionBoundsTransform(reducedMotion: Boolean): BoundsTransform =
 fun HomeScreen(
     viewModel: HomeViewModel,
     isDark: Boolean,
+    logo: AppLogo = AppLogo.default,
     onToggleTheme: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -293,6 +297,7 @@ fun HomeScreen(
         topBar = {
             HomeTopBar(
                 isDark = isDark,
+                logo = logo,
                 onToggleTheme = onToggleTheme,
                 onHistory = onOpenHistory,
                 onSettings = onOpenSettings,
@@ -674,6 +679,7 @@ private data class DueDateEdit(val itemId: String, val dueDate: CivilDate)
 @Composable
 private fun HomeTopBar(
     isDark: Boolean,
+    logo: AppLogo,
     onToggleTheme: () -> Unit,
     onHistory: () -> Unit,
     onSettings: () -> Unit,
@@ -685,15 +691,28 @@ private fun HomeTopBar(
             .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "DueDash",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { heading() },
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(logo.drawableRes(isDark)),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .testTag("app-logo-${logo.name}-${if (isDark) "dark" else "light"}"),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "DueDash",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         TextButton(
             onClick = onToggleTheme,
             modifier = Modifier

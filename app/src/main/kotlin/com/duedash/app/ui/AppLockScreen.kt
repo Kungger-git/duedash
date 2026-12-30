@@ -1,5 +1,6 @@
 package com.duedash.app.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,13 +21,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.duedash.app.data.AppLogo
+import com.duedash.app.ui.theme.LocalDueDashPalette
 
 /**
  * Full-screen privacy gate shown whenever app lock is on and the session is not
@@ -36,7 +43,9 @@ fun AppLockScreen(
     biometricsAvailable: Boolean,
     onUnlock: () -> Unit,
     onOpenSecuritySettings: () -> Unit,
+    logo: AppLogo = AppLogo.default,
 ) {
+    val isDark = LocalDueDashPalette.current.isDark
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -47,6 +56,15 @@ fun AppLockScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        Image(
+            painter = painterResource(logo.drawableRes(isDark)),
+            contentDescription = null,
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .testTag("lock-logo-${logo.name}-${if (isDark) "dark" else "light"}"),
+        )
+        Spacer(Modifier.height(14.dp))
         Text(
             text = "DueDash",
             style = MaterialTheme.typography.headlineSmall,
