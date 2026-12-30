@@ -256,7 +256,8 @@ private fun DeletedCard(row: DeletedRow, onRestore: () -> Unit) {
                     onClick = onRestore,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("restore-deleted-${row.itemId}"),
+                        .testTag("restore-deleted-${row.itemId}")
+                        .semantics { contentDescription = "Restore ${row.name}" },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
                     Text("Restore")
@@ -313,7 +314,10 @@ private fun HistoryCard(payment: PaymentView, onUndoPayment: (String) -> Unit) {
                     onClick = { onUndoPayment(payment.id) },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("history-undo-${payment.id}"),
+                        .testTag("history-undo-${payment.id}")
+                        .semantics {
+                            contentDescription = "Undo payment for ${payment.itemName}"
+                        },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
                     Text("Undo")

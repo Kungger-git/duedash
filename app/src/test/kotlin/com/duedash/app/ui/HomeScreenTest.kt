@@ -645,4 +645,29 @@ class HomeScreenTest {
         }
         assertEquals(1, payments)
     }
+
+    @Test
+    fun reducedMotionMenuSubpanelsAreCrossFadesAndTapsStayResponsive() {
+        seed(addItem("Rent", "15000", CivilDate(2027, 1, 6)))
+        showHome(reducedMotion = true)
+        val id = rowFor("Rent").item.id
+
+        compose.onNodeWithTag("more-$id").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-menu-$id").assertIsDisplayed()
+        compose.onNodeWithTag("menu-change-type").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-page-change-type").assertIsDisplayed()
+        compose.onNodeWithTag("row-menu-back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-page-main").assertIsDisplayed()
+        compose.onNodeWithTag("menu-change-type").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-type-LOAN").performClick()
+        waitForState { state ->
+            state.view!!.sections.flatMap { it.rows }
+                .any { it.item.id == id && it.item.itemType == ItemType.LOAN }
+        }
+        compose.onNodeWithTag("row-menu-$id").assertDoesNotExist()
+    }
 }

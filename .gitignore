@@ -5,6 +5,7 @@
 # Gradle / Android
 /.gradle/
 /app/build/
+/macrobenchmark/build/
 /build/
 /local.properties
 *.iml

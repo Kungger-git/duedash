@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -367,6 +368,7 @@ private fun PaletteSectionHeader(title: String, tag: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp)
+            .semantics { heading() }
             .testTag(tag),
     )
 }
@@ -399,6 +401,7 @@ private fun PaletteCommandRow(
             .clickable(
                 enabled = command.canExecute,
                 role = Role.Button,
+                onClickLabel = if (command.canExecute) null else "Unavailable",
                 onClick = onClick,
             ),
         shape = RoundedCornerShape(14.dp),
@@ -480,6 +483,7 @@ private fun PaletteHitRow(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
             .testTag("search-result-${row.item.id}")
+            .semantics(mergeDescendants = true) {}
             .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (best) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surface,
@@ -552,6 +556,7 @@ private fun RecentActionRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
+            .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,

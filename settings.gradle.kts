@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "DueDash"
 include(":app")
+include(":macrobenchmark")

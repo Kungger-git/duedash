@@ -107,6 +107,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -301,9 +302,13 @@ fun HomeScreen(
             AnimatedContent(
                 targetState = state.paletteOpen,
                 transitionSpec = {
-                    val duration = if (reducedMotion) 100 else 220
-                    (fadeIn(tween(duration)) + slideInVertically(tween(duration)) { it / 3 }) togetherWith
-                        (fadeOut(tween(duration)) + slideOutVertically(tween(duration)) { -it / 3 })
+                    val duration = if (reducedMotion) REDUCED_MOTION_MS else 220
+                    if (reducedMotion) {
+                        fadeIn(tween(duration)) togetherWith fadeOut(tween(duration))
+                    } else {
+                        (fadeIn(tween(duration)) + slideInVertically(tween(duration)) { it / 3 }) togetherWith
+                            (fadeOut(tween(duration)) + slideOutVertically(tween(duration)) { -it / 3 })
+                    }
                 },
                 label = "bottom-search-morph",
             ) { paletteOpen ->
@@ -405,8 +410,8 @@ fun HomeScreen(
     AnimatedVisibility(
         visible = state.paletteOpen && expandedItemId == null && state.activeSheet == null,
         modifier = Modifier.fillMaxSize(),
-        enter = fadeIn(tween(if (reducedMotion) 100 else 180)),
-        exit = fadeOut(tween(if (reducedMotion) 100 else 150)),
+        enter = fadeIn(tween(if (reducedMotion) REDUCED_MOTION_MS else 180)),
+        exit = fadeOut(tween(if (reducedMotion) REDUCED_MOTION_MS else 150)),
     ) {
         SearchPaletteOverlay(
             state = state,
@@ -567,13 +572,13 @@ private data class UndoToastState(
     val startedAtMs: Long,
 )
 
-private fun recommendedUndoTimeout(context: Context): Long {
+internal fun recommendedUndoTimeout(context: Context): Long {
     val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
         ?: return UNDO_TIMEOUT_MS
     val flags = AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_TEXT
-    return manager.getRecommendedTimeoutMillis(UNDO_TIMEOUT_MS.toInt(), flags)
-        .toLong()
-        .coerceIn(1_000L, 60_000L)
+    val recommended = manager.getRecommendedTimeoutMillis(UNDO_TIMEOUT_MS.toInt(), flags).toLong()
+    // Accessibility settings may extend the toast; never shorten below the 6 s default.
+    return recommended.coerceIn(UNDO_TIMEOUT_MS, 60_000L)
 }
 
 @Composable
@@ -684,7 +689,9 @@ private fun HomeTopBar(
             text = "DueDash",
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
             maxLines = 1,
         )
         TextButton(
@@ -817,11 +824,14 @@ fun FilterPill(
 @Composable
 private fun TotalsHeader(totals: Totals, collapsed: Boolean) {
     val palette = LocalDueDashPalette.current
+    val reducedMotion = LocalReducedMotion.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .animateContentSize(animationSpec = tween(160))
+            .animateContentSize(
+                animationSpec = tween(if (reducedMotion) REDUCED_MOTION_MS else 160),
+            )
             .testTag("totals"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1036,12 +1046,17 @@ private fun SectionHeader(
     val clickModifier = if (isCompleted) {
         baseModifier
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button) { onToggleCompleted(!completedExpanded) }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (completedExpanded) "Hide completed items" else "Show completed items",
+            ) { onToggleCompleted(!completedExpanded) }
     } else {
         baseModifier
     }
     Row(
-        modifier = clickModifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = clickModifier
+            .semantics(mergeDescendants = true) { heading() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1121,7 +1136,7 @@ private fun ItemRow(
             expanded -> MaterialTheme.colorScheme.primary
             else -> palette.cardBorder
         },
-        animationSpec = tween(180),
+        animationSpec = tween(if (reducedMotion) REDUCED_MOTION_MS else 180),
         label = "row-border",
     )
     val containerColor by animateColorAsState(
@@ -1130,7 +1145,7 @@ private fun ItemRow(
         } else {
             MaterialTheme.colorScheme.surface
         },
-        animationSpec = tween(220),
+        animationSpec = tween(if (reducedMotion) REDUCED_MOTION_MS else 220),
         label = "row-highlight",
     )
     val currentCanPay by rememberUpdatedState(row.canPay)
@@ -1202,7 +1217,9 @@ private fun ItemRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("card-${row.item.id}")
-                .animateContentSize(animationSpec = tween(180)),
+                .animateContentSize(
+                    animationSpec = tween(if (reducedMotion) REDUCED_MOTION_MS else 180),
+                ),
             shape = shape,
             color = containerColor,
             border = BorderStroke(
@@ -1409,6 +1426,7 @@ private fun ItemRow(
     RowActionsMenu(
         row = row,
         expanded = menuOpen,
+        reducedMotion = reducedMotion,
         onDismissRequest = { menuOpen = false },
         onPayPart = { input ->
             menuOpen = false
@@ -1444,6 +1462,7 @@ private enum class RowMenuPage { MAIN, PAY_PART, CHANGE_TYPE }
 private fun RowActionsMenu(
     row: RowView,
     expanded: Boolean,
+    reducedMotion: Boolean,
     onDismissRequest: () -> Unit,
     onPayPart: (String) -> Unit,
     onEdit: () -> Unit,
@@ -1460,17 +1479,26 @@ private fun RowActionsMenu(
             .width(272.dp)
             .testTag("row-menu-${row.item.id}"),
     ) {
-        Column(modifier = Modifier.animateContentSize(tween(180))) {
+        Column(
+            modifier = Modifier.animateContentSize(
+                tween(if (reducedMotion) REDUCED_MOTION_MS else 180),
+            ),
+        ) {
             AnimatedContent(
                 targetState = page,
                 transitionSpec = {
-                    val forward = targetState.ordinal > initialState.ordinal
-                    val transform = if (forward) {
-                        (slideInHorizontally(tween(200)) { it } + fadeIn(tween(160))) togetherWith
-                            (slideOutHorizontally(tween(200)) { -it } + fadeOut(tween(120)))
+                    val transform = if (reducedMotion) {
+                        fadeIn(tween(REDUCED_MOTION_MS)) togetherWith
+                            fadeOut(tween(REDUCED_MOTION_MS))
                     } else {
-                        (slideInHorizontally(tween(200)) { -it } + fadeIn(tween(160))) togetherWith
-                            (slideOutHorizontally(tween(200)) { it } + fadeOut(tween(120)))
+                        val forward = targetState.ordinal > initialState.ordinal
+                        if (forward) {
+                            (slideInHorizontally(tween(200)) { it } + fadeIn(tween(160))) togetherWith
+                                (slideOutHorizontally(tween(200)) { -it } + fadeOut(tween(120)))
+                        } else {
+                            (slideInHorizontally(tween(200)) { -it } + fadeIn(tween(160))) togetherWith
+                                (slideOutHorizontally(tween(200)) { it } + fadeOut(tween(120)))
+                        }
                     }
                     transform.using(SizeTransform(clip = false))
                 },
@@ -2045,7 +2073,11 @@ private fun ItemDetailOverlay(
 
                             else -> {
                                 details.payments.forEach { payment ->
-                                    PaymentHistoryRow(payment = payment, onUndoPayment = onUndoPayment)
+                                    PaymentHistoryRow(
+                                        payment = payment,
+                                        itemName = row.item.name,
+                                        onUndoPayment = onUndoPayment,
+                                    )
                                 }
                             }
                         }
@@ -2167,7 +2199,7 @@ private fun DetailField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {}
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2196,6 +2228,7 @@ private fun installmentProgress(row: RowView): String {
 @Composable
 private fun PaymentHistoryRow(
     payment: PaymentView,
+    itemName: String,
     onUndoPayment: (String) -> Unit,
 ) {
     Row(
@@ -2226,7 +2259,10 @@ private fun PaymentHistoryRow(
                 onClick = { onUndoPayment(payment.id) },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .testTag("undo-payment-${payment.id}"),
+                    .testTag("undo-payment-${payment.id}")
+                    .semantics {
+                        contentDescription = "Undo payment ${payment.amountText} for $itemName"
+                    },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             ) {
                 Text("Undo")
