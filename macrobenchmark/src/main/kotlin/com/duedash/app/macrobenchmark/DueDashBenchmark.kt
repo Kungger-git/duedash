@@ -33,17 +33,30 @@ class DueDashBenchmark {
     private fun seed(count: Int = 30) {
         val device = device()
         device.executeShellCommand("am force-stop $targetPackage")
+        // Fresh installs ask for notification permission at launch, which would cover the
+        // home screen and steal input; grant it up front.
         device.executeShellCommand(
-            "am broadcast -a com.duedash.app.action.BENCHMARK_SEED --ei count $count",
+            "pm grant $targetPackage android.permission.POST_NOTIFICATIONS",
         )
+        // Explicit component + FLAG_INCLUDE_STOPPED_PACKAGES: implicit manifest broadcasts
+        // are not delivered to a force-stopped app.
+        val output = device.executeShellCommand(
+            "am broadcast -n $targetPackage/com.duedash.app.benchmark.BenchmarkSeedReceiver " +
+                "-f 0x20 --ei count $count",
+        )
+        check(output.contains("Broadcast completed: result=-1")) {
+            "Benchmark seed receiver did not run: $output"
+        }
         device.waitForIdle()
         device.executeShellCommand("am force-stop $targetPackage")
     }
 
     private fun waitForAppHome(device: UiDevice) {
-        device.wait(Until.hasObject(By.text("DueDash")), 8_000)
-        device.wait(Until.hasObject(By.text("Search")), 8_000)
-        device.wait(Until.hasObject(By.text("Benchmark item 1")), 5_000)
+        check(device.wait(Until.hasObject(By.text("DueDash")), 8_000)) { "DueDash title missing" }
+        check(device.wait(Until.hasObject(By.text("Search")), 8_000)) { "Search button missing" }
+        check(device.wait(Until.hasObject(By.text("Benchmark item 1")), 8_000)) {
+            "Seeded benchmark rows missing"
+        }
     }
 
     @Before
@@ -124,35 +137,58 @@ class DueDashBenchmark {
         val device = device()
 
         // Search palette morph + query ranking + close.
-        device.findObject(By.text("Search")).click()
-        device.wait(Until.hasObject(By.text("Close")), 3_000)
+        check(device.wait(Until.findObject(By.text("Search")), 3_000)?.click() != null) {
+            "Search button not clickable"
+        }
+        check(device.wait(Until.hasObject(By.text("Close")), 3_000)) { "Palette did not open" }
         val field = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3_000)
-        field?.text = "benchmark"
-        device.wait(Until.hasObject(By.text("Best match")), 3_000)
-        device.findObject(By.text("Close")).click()
-        device.wait(Until.gone(By.text("Close")), 3_000)
+            ?: error("Palette field missing")
+        field.text = "benchmark"
+        check(device.wait(Until.hasObject(By.text("Best match")), 3_000)) { "No best match" }
+        check(device.wait(Until.findObject(By.text("Close")), 3_000)?.click() != null) {
+            "Palette close missing"
+        }
+        check(device.wait(Until.gone(By.text("Close")), 3_000)) { "Palette did not close" }
 
         // Open row menu and slide into the Change type sub-panel, then back out.
         val more = device.wait(
             Until.findObject(By.desc("More actions for Benchmark item 1")),
             3_000,
-        )
-        more?.click()
-        device.wait(Until.hasObject(By.text("Change type")), 3_000)
-        device.findObject(By.text("Change type")).click()
-        device.wait(Until.hasObject(By.text("Credit")), 3_000)
-        device.findObject(By.desc("Back")).click()
-        device.wait(Until.hasObject(By.text("Edit")), 3_000)
-        device.pressBack()
-        device.wait(Until.gone(By.text("Edit")), 3_000)
+        ) ?: error("Row menu button missing")
+        more.click()
+        check(device.wait(Until.findObject(By.text("Change type")), 3_000)?.click() != null) {
+            "Change type action missing"
+        }
+        check(device.wait(Until.hasObject(By.text("Credit")), 3_000)) { "Sub-panel did not slide in" }
+        check(device.wait(Until.findObject(By.desc("Back")), 3_000)?.click() != null) {
+            "Sub-panel back missing"
+        }
+        check(device.wait(Until.hasObject(By.text("Edit")), 3_000)) { "Menu did not return" }
+        // Dismiss the anchored menu by tapping outside it. System Back can be consumed by
+        // the IME left over from the palette field, leaving the popup open.
+        device.click(device.displayWidth / 2, 300)
+        check(device.wait(Until.gone(By.text("Change type")), 3_000)) { "Menu did not dismiss" }
 
         // Shared-element expansion, tabs, and back collapse.
-        device.findObject(By.text("Benchmark item 1")).click()
-        device.wait(Until.hasObject(By.text("Details")), 3_000)
-        device.findObject(By.text("History")).click()
-        device.wait(Until.hasObject(By.text("Payment history")), 3_000)
-        device.findObject(By.text("Overview")).click()
+        check(device.wait(Until.findObject(By.text("Benchmark item 1")), 3_000)?.click() != null) {
+            "Benchmark row not clickable"
+        }
+        check(device.wait(Until.hasObject(By.text("Overview")), 3_000)) {
+            "Expansion missing"
+        }
+        check(device.wait(Until.findObject(By.text("History")), 3_000)?.click() != null) {
+            "History tab missing"
+        }
+        check(device.wait(Until.hasObject(By.text("Payment history")), 3_000)) {
+            "Payment history missing"
+        }
+        check(device.wait(Until.findObject(By.text("Overview")), 3_000)?.click() != null) {
+            "Overview tab missing"
+        }
         device.pressBack()
-        device.wait(Until.gone(By.text("Details")), 3_000)
+        check(device.wait(Until.gone(By.text("Overview")), 3_000)) { "Expansion did not collapse" }
+        check(device.wait(Until.hasObject(By.text("Benchmark item 1")), 3_000)) {
+            "Home list did not return after collapse"
+        }
     }
 }
