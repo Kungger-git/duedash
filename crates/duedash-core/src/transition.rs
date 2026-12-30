@@ -200,6 +200,32 @@ pub fn apply_payment(
     Ok((after, record))
 }
 
+/// Reopens a completed item. An installment plan with every installment paid reopens
+/// with one installment remaining; a once item keeps its cycle amount and can be paid
+/// again. The revision always advances.
+pub fn restore_completed_item(item: &Item) -> CoreResult<Item> {
+    if item.deleted {
+        return Err(CoreError::not_found("That item no longer exists."));
+    }
+    if !item.archived {
+        return Err(CoreError::conflict("That item is not completed."));
+    }
+    let mut next = item.clone();
+    next.archived = false;
+    if item.has_installments() {
+        let total = item.installments_total.unwrap_or(0);
+        if total > 0 && item.installments_paid == Some(total) {
+            next.installments_paid = Some(total - 1);
+        }
+    }
+    if item.repeat_rule == RepeatRule::Once && next.amount_cents <= 0 && next.full_amount_cents > 0
+    {
+        next.amount_cents = next.full_amount_cents;
+    }
+    next.revision = item.revision.saturating_add(1);
+    Ok(next)
+}
+
 /// Restores every domain field from the snapshot before the payment. The revision always
 /// advances so a stale in-flight command cannot overwrite the restored state.
 pub fn apply_undo_payment(current: &Item, before: &Item) -> CoreResult<Item> {

@@ -565,6 +565,29 @@ class HomeViewModel(
         )
     }
 
+    /** Row menu: Change type applies a minimal patch through the optimistic path. */
+    fun changeType(itemId: String, type: ItemType) {
+        run(
+            Command.UpdateItem(
+                itemId,
+                ItemPatch(
+                    name = null,
+                    amountInput = null,
+                    dueDate = null,
+                    itemType = type,
+                    repeatRule = null,
+                    installments = null,
+                    amountMode = null,
+                ),
+            ),
+        )
+    }
+
+    /** Row menu: reopens a completed item through the core. */
+    fun restoreCompleted(itemId: String) {
+        run(Command.RestoreCompleted(itemId))
+    }
+
     // ---- Partial payment sheet ------------------------------------------------------
 
     fun openPartialPay(itemId: String) {

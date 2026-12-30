@@ -15,6 +15,7 @@ use crate::model::{
 use crate::money::format_php;
 use crate::transition::{
     PaymentKind, PaymentRecord, apply_payment, apply_undo_payment, payment_amount,
+    restore_completed_item,
 };
 use crate::view::{
     HistoryPage, ItemDetails, PaymentView, PaymentView as HistoryPayment, amount_mode_description,
@@ -848,6 +849,28 @@ pub fn commit_request(conn: &mut Connection, request: &CommitRequest) -> CoreRes
             next.deleted = false;
             next.deleted_at = None;
             next.revision = current.revision + 1;
+            update_item_at_revision(&tx, &next, expected)?;
+            insert_command(
+                &tx,
+                &request.command_id,
+                request.command.kind(),
+                &hash,
+                Some(item_id),
+                None,
+            )?;
+            CommitEffect {
+                applied: true,
+                undo: None,
+                payment_id: None,
+                item_id: Some(item_id.clone()),
+            }
+        }
+        Command::RestoreCompleted { item_id } => {
+            let current = load_item(&tx, item_id)?
+                .filter(|item| !item.deleted)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let expected = check_revision(&current, request.expected_revision)?;
+            let next = restore_completed_item(&current)?;
             update_item_at_revision(&tx, &next, expected)?;
             insert_command(
                 &tx,

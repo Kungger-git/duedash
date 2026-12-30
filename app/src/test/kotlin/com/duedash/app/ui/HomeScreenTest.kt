@@ -12,6 +12,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.semantics.SemanticsActions
@@ -334,6 +335,158 @@ class HomeScreenTest {
         waitForState { it.view?.hasAnyItems == true }
         compose.onNodeWithText("Internet").assertIsDisplayed()
         compose.onNodeWithTag("total-outstanding").assertTextContains("₱1,299.50")
+    }
+
+    private fun rowFor(name: String) = viewModel.state.value.view!!
+        .sections.flatMap { it.rows }
+        .first { it.item.name == name }
+
+    @Test
+    fun rowLongPressAndMoreButtonOpenAdaptiveMenuAndChangeType() {
+        seed(
+            addItem("Rent", "15000", CivilDate(2027, 1, 6)),
+            addItem("Internet", "1299.50", CivilDate(2027, 1, 22)),
+        )
+        showHome()
+        val internetId = rowFor("Internet").item.id
+
+        // Long-press the row itself opens the anchored menu with the full action list.
+        compose.onNodeWithTag("row-$internetId").performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-menu-$internetId").assertIsDisplayed()
+        compose.onNodeWithTag("menu-pay-part").assertIsDisplayed()
+        compose.onNodeWithTag("menu-pay-part").assertIsDisplayed()
+        compose.onNodeWithTag("menu-edit").assertIsDisplayed()
+        compose.onNodeWithTag("menu-change-type").assertIsDisplayed()
+        compose.onNodeWithTag("menu-history").assertIsDisplayed()
+        compose.onNodeWithTag("menu-delete").assertIsDisplayed()
+        compose.onNodeWithText("Delete").assertIsDisplayed()
+
+        // Change type slides into a sub-panel and applies immediately.
+        compose.onNodeWithTag("menu-change-type").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-page-change-type").assertIsDisplayed()
+        compose.onNodeWithTag("row-menu-back").assertIsDisplayed()
+        compose.onNodeWithTag("menu-type-CREDIT").performClick()
+        waitForState { state ->
+            state.view!!.sections.flatMap { it.rows }
+                .any { it.item.id == internetId && it.item.itemType == ItemType.CREDIT }
+        }
+        compose.onNodeWithTag("row-menu-$internetId").assertDoesNotExist()
+
+        // The "…" button opens the same menu; History opens filtered history.
+        compose.onNodeWithTag("more-$internetId").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-menu-$internetId").assertIsDisplayed()
+        compose.onNodeWithTag("menu-history").performClick()
+        waitForState { it.historyOpen && it.historyItemId == internetId }
+        viewModel.closeHistory()
+
+        // Delete is the separated red action.
+        compose.onNodeWithTag("more-$internetId").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-delete").performClick()
+        waitForState { state ->
+            state.view!!.sections.flatMap { it.rows }.none { it.item.id == internetId }
+        }
+        waitForText("Deleted Internet")
+    }
+
+    @Test
+    fun rowMenuPayPartSlidesInRecordsPartialAndBackReturns() {
+        seed(addItem("Rent", "15000", CivilDate(2027, 1, 6)))
+        showHome()
+        val rentId = rowFor("Rent").item.id
+
+        compose.onNodeWithTag("more-$rentId").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-pay-part").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-page-pay-part").assertIsDisplayed()
+        compose.onNodeWithTag("menu-pay-amount").assertTextContains("15000.00")
+
+        // Back arrow returns to the main menu without changing anything.
+        compose.onNodeWithTag("row-menu-back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-page-main").assertIsDisplayed()
+        compose.onNodeWithTag("menu-pay-part").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("menu-pay-amount").performTextReplacement("5000")
+        compose.onNodeWithTag("menu-pay-save").performClick()
+        waitForState { it.view?.totals?.overdueCents == 1_000_000L }
+        compose.onNodeWithTag("row-menu-$rentId").assertDoesNotExist()
+        compose.onNodeWithTag("total-overdue").assertTextContains("₱10,000.00")
+        waitForText("Partial payment recorded for Rent")
+    }
+
+    @Test
+    fun rowMenuHidesPayPartOnZeroAmountAndShowsRestoreOnCompleted() {
+        seed(
+            addItem("Zero bill", "0", CivilDate(2027, 1, 22)),
+            addItem("Repair", "500", CivilDate(2027, 1, 20), repeat = RepeatRule.ONCE),
+        )
+        showHome()
+        val zeroId = rowFor("Zero bill").item.id
+        compose.onNodeWithTag("more-$zeroId").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-pay-part").assertDoesNotExist()
+        compose.onNodeWithTag("menu-edit").assertIsDisplayed()
+        compose.onNodeWithText("Change type").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-menu-back").performClick()
+        compose.waitForIdle()
+        // Dismiss by tapping outside via back key is awkward in tests; click Edit then Cancel.
+        compose.onNodeWithTag("menu-edit").performClick()
+        waitForState { it.activeSheet is ActiveSheet.Edit }
+        viewModel.cancelEdit(zeroId)
+        waitForState { it.activeSheet == null }
+
+        // Complete Repair, expand Completed, then use its menu Restore action.
+        val repairId = rowFor("Repair").item.id
+        compose.onNodeWithContentDescription("Mark Repair paid").performClick()
+        waitForState { state ->
+            state.view!!.sections
+                .filter { it.section == com.duedash.core.SectionKind.COMPLETED }
+                .flatMap { it.rows }
+                .any { it.item.id == repairId && it.item.archived }
+        }
+        compose.onNodeWithTag("section-COMPLETED").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("more-$repairId").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-pay-part").assertDoesNotExist()
+        compose.onNodeWithTag("menu-restore").assertIsDisplayed()
+        compose.onNodeWithTag("menu-restore").performClick()
+        waitForState { state ->
+            state.view!!.sections
+                .filter { it.section != com.duedash.core.SectionKind.COMPLETED }
+                .flatMap { it.rows }
+                .any { it.item.id == repairId && !it.item.archived && it.canPay }
+        }
+    }
+
+    @Test
+    fun rowMenuNearBottomEdgeFlipsUpward() {
+        repeat(8) { index ->
+            seed(addItem("Bill $index", "${100 + index}", CivilDate(2027, 2, 1 + index)))
+        }
+        showHome()
+        val last = rowFor("Bill 7").item.id
+        compose.onNodeWithTag("home-list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("more-$last"))
+        compose.waitForIdle()
+        val cardBounds = compose.onNodeWithTag("card-$last").fetchSemanticsNode().boundsInWindow
+        compose.onNodeWithTag("more-$last").performClick()
+        compose.waitForIdle()
+        val menuBounds = compose.onNodeWithTag("row-menu-$last").fetchSemanticsNode().boundsInWindow
+        // Near the bottom edge the menu opens above the row instead of below it.
+        org.junit.Assert.assertTrue(
+            "menu top ${menuBounds.top} should be above card bottom ${cardBounds.bottom}",
+            menuBounds.top < cardBounds.bottom - menuBounds.height + 1f ||
+                menuBounds.bottom <= cardBounds.bottom,
+        )
+        compose.onNodeWithTag("menu-edit").assertIsDisplayed()
     }
 
     @Test

@@ -332,6 +332,10 @@ fun DueDashRoot(
                         viewModel.openHistory()
                         screenName = AppScreen.HISTORY.name
                     },
+                    onOpenItemHistory = { itemId ->
+                        viewModel.openHistory(itemId)
+                        screenName = AppScreen.HISTORY.name
+                    },
                     onOpenSettings = { screenName = AppScreen.SETTINGS.name },
                     onAddItem = onAddItem ?: { viewModel.openAddSheet() },
                     onImportFromSheet = onImportFromSheet ?: launchImport,

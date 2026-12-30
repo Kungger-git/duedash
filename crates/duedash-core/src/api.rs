@@ -12,7 +12,9 @@ use crate::store::{
     CommitRequest, commit_request, get_item_details, last_used_type, list_history, load_all_items,
     load_payment, open_database, purge_deleted,
 };
-use crate::transition::{apply_payment, apply_undo_payment, payment_amount};
+use crate::transition::{
+    apply_payment, apply_undo_payment, payment_amount, restore_completed_item,
+};
 use crate::view::{
     AgendaEntry, HistoryPage, HomeQuery, HomeView, ItemDetails, RecentlyDeletedPage, ReminderEvent,
     agenda_entries, build_home, recently_deleted_rows, reminder_events,
@@ -466,6 +468,15 @@ fn simulate_command(
             next.deleted_at = None;
             next.revision = current.revision + 1;
             items[index] = next;
+        }
+        Command::RestoreCompleted { item_id } => {
+            let index = index_of(items, item_id)
+                .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
+            let current = items[index].clone();
+            if current.deleted {
+                return Err(CoreError::not_found("That item no longer exists."));
+            }
+            items[index] = restore_completed_item(&current)?;
         }
     }
     Ok(())
@@ -1133,6 +1144,111 @@ mod tests {
             .unwrap();
         assert!(row.item.archived);
         assert_eq!(row.section, SectionKind::Completed);
+    }
+
+    #[test]
+    fn restore_completed_reopens_once_and_installment_items() {
+        let core = core_at(d(2027, 1, 20));
+        let once = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "Repair".into(),
+                    amount_input: "500".into(),
+                    due_date: d(2027, 1, 6),
+                    item_type: ItemType::Bill,
+                    repeat_rule: RepeatRule::Once,
+                    installments: None,
+                    amount_mode: None,
+                },
+            })
+            .unwrap();
+        let once_id = once
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.name == "Repair")
+            .unwrap()
+            .item
+            .id
+            .clone();
+        core.commit(once.token).unwrap();
+        let paid = core
+            .submit(Command::MarkPaid {
+                item_id: once_id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let paid_outcome = core.commit(paid.token).unwrap();
+        assert!(find_row(&paid_outcome.view, &once_id).item.archived);
+
+        // The optimistic overlay and the committed state both reopen the item.
+        let restore = core
+            .submit(Command::RestoreCompleted {
+                item_id: once_id.clone(),
+            })
+            .unwrap();
+        let predicted = find_row(&restore.view, &once_id);
+        assert!(!predicted.item.archived);
+        assert_eq!(predicted.item.amount_cents, 50_000);
+        assert!(predicted.can_pay);
+        let outcome = core.commit(restore.token).unwrap();
+        assert!(outcome.failure.is_none());
+        let reopened = find_row(&outcome.view, &once_id);
+        assert!(!reopened.item.archived);
+        assert!(reopened.can_pay);
+        // It can be completed again.
+        let paid_again = core
+            .submit(Command::MarkPaid {
+                item_id: once_id.clone(),
+                amount_input: None,
+                command_id: None,
+            })
+            .unwrap();
+        let paid_again_outcome = core.commit(paid_again.token).unwrap();
+        assert!(find_row(&paid_again_outcome.view, &once_id).item.archived);
+
+        let loan = core
+            .submit(Command::AddItem {
+                draft: crate::model::ItemDraft {
+                    name: "Loan".into(),
+                    amount_input: "20000".into(),
+                    due_date: d(2027, 1, 25),
+                    item_type: ItemType::Loan,
+                    repeat_rule: RepeatRule::Monthly,
+                    installments: Some(InstallmentInput { paid: 2, total: 2 }),
+                    amount_mode: None,
+                },
+            })
+            .unwrap();
+        let loan_id = loan
+            .view
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.item.name == "Loan")
+            .unwrap()
+            .item
+            .id
+            .clone();
+        core.commit(loan.token).unwrap();
+        let restore_loan = core
+            .submit(Command::RestoreCompleted {
+                item_id: loan_id.clone(),
+            })
+            .unwrap();
+        let outcome = core.commit(restore_loan.token).unwrap();
+        let loan_row = find_row(&outcome.view, &loan_id);
+        assert!(!loan_row.item.archived);
+        assert_eq!(loan_row.item.installments_paid, Some(1));
+        assert_eq!(loan_row.item.installments_total, Some(2));
+
+        // Restoring a live item is rejected before it enters the pending queue.
+        let err = core
+            .submit(Command::RestoreCompleted { item_id: loan_id })
+            .unwrap_err();
+        assert!(err.to_string().contains("not completed"));
     }
 
     #[test]

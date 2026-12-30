@@ -31,6 +31,10 @@ pub enum Command {
     UndoDelete {
         item_id: String,
     },
+    /// Reopens a completed (archived) item so it returns to the active list.
+    RestoreCompleted {
+        item_id: String,
+    },
 }
 
 impl Command {
@@ -42,6 +46,7 @@ impl Command {
             Self::UndoPayment { .. } => "undo_payment",
             Self::DeleteItem { .. } => "delete_item",
             Self::UndoDelete { .. } => "undo_delete",
+            Self::RestoreCompleted { .. } => "restore_completed",
         }
     }
 
@@ -51,7 +56,8 @@ impl Command {
             Self::UpdateItem { item_id, .. }
             | Self::MarkPaid { item_id, .. }
             | Self::DeleteItem { item_id }
-            | Self::UndoDelete { item_id } => Some(item_id),
+            | Self::UndoDelete { item_id }
+            | Self::RestoreCompleted { item_id } => Some(item_id),
             Self::UndoPayment { .. } => None,
         }
     }

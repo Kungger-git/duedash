@@ -4,11 +4,18 @@ package com.duedash.app.ui
 
 import android.content.Context
 import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,11 +42,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -78,6 +89,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -106,6 +118,10 @@ fun HomeScreen(
     onToggleTheme: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenItemHistory: (String) -> Unit = { itemId ->
+        viewModel.openHistory(itemId)
+        onOpenHistory()
+    },
     onAddItem: () -> Unit = { viewModel.openAddSheet() },
     onImportFromSheet: () -> Unit = {
         viewModel.showMessage("Import from sheet is coming in the next step.")
@@ -271,6 +287,10 @@ fun HomeScreen(
                         onEdit = { viewModel.openEditSheet(it) },
                         onChangeDueDate = { row -> dateEdit = DueDateEdit(row.item.id, row.item.dueDate) },
                         onUndoPayment = { viewModel.undoPayment(it) },
+                        onPayAmount = { id, input -> viewModel.payAmount(id, input) },
+                        onChangeType = { id, type -> viewModel.changeType(id, type) },
+                        onRestoreCompleted = { id -> viewModel.restoreCompleted(id) },
+                        onOpenItemHistory = { id -> onOpenItemHistory(id) },
                     )
                 }
             }
@@ -757,6 +777,10 @@ private fun HomeList(
     onEdit: (String) -> Unit,
     onChangeDueDate: (RowView) -> Unit,
     onUndoPayment: (String) -> Unit,
+    onPayAmount: (String, String) -> Unit,
+    onChangeType: (String, ItemType) -> Unit,
+    onRestoreCompleted: (String) -> Unit,
+    onOpenItemHistory: (String) -> Unit,
 ) {
     LazyColumn(
         state = listState,
@@ -800,6 +824,10 @@ private fun HomeList(
                         onEdit = { onEdit(row.item.id) },
                         onChangeDueDate = { onChangeDueDate(row) },
                         onUndoPayment = onUndoPayment,
+                        onPayAmount = { input -> onPayAmount(row.item.id, input) },
+                        onChangeType = { type -> onChangeType(row.item.id, type) },
+                        onRestore = { onRestoreCompleted(row.item.id) },
+                        onOpenHistory = { onOpenItemHistory(row.item.id) },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
@@ -871,11 +899,16 @@ private fun ItemRow(
     onEdit: () -> Unit,
     onChangeDueDate: () -> Unit,
     onUndoPayment: (String) -> Unit,
+    onPayAmount: (String) -> Unit,
+    onChangeType: (ItemType) -> Unit,
+    onRestore: () -> Unit,
+    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalDueDashPalette.current
     val shape = RoundedCornerShape(16.dp)
     val scope = rememberCoroutineScope()
+    var menuOpen by remember(row.item.id) { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = when {
             highlighted -> MaterialTheme.colorScheme.primary
@@ -903,9 +936,10 @@ private fun ItemRow(
     )
     val direction = dismissState.dismissDirection
 
+    Box(modifier = modifier.fillMaxWidth()) {
     SwipeToDismissBox(
         state = dismissState,
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         enableDismissFromStartToEnd = row.canPay,
         enableDismissFromEndToStart = true,
         gesturesEnabled = true,
@@ -978,10 +1012,12 @@ private fun ItemRow(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(
+                            .combinedClickable(
                                 role = Role.Button,
                                 onClickLabel = if (expanded) "Hide details" else "Show details",
+                                onLongClickLabel = "Open item actions",
                                 onClick = onToggle,
+                                onLongClick = { menuOpen = true },
                             )
                             .testTag("row-${row.item.id}")
                             .semantics {
@@ -1083,7 +1119,7 @@ private fun ItemRow(
                             val currentOnPartialPay by rememberUpdatedState(onPartialPay)
                             Surface(
                                 modifier = Modifier
-                                    .padding(end = 10.dp)
+                                    .padding(end = 2.dp)
                                     .heightIn(min = 48.dp)
                                     .widthIn(min = 64.dp)
                                     .clip(RoundedCornerShape(12.dp))
@@ -1129,11 +1165,32 @@ private fun ItemRow(
                                 text = "Paid",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(end = 16.dp),
+                                modifier = Modifier.padding(end = 4.dp),
                             )
                         }
 
-                        else -> Spacer(Modifier.width(10.dp))
+                        else -> Spacer(Modifier.width(4.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .testTag("more-${row.item.id}")
+                            .semantics {
+                                contentDescription = "More actions for ${row.item.name}"
+                            }
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Open actions",
+                                onClick = { menuOpen = true },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "⋯",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 if (expanded) {
@@ -1151,6 +1208,264 @@ private fun ItemRow(
             }
         }
     }
+    RowActionsMenu(
+        row = row,
+        expanded = menuOpen,
+        onDismissRequest = { menuOpen = false },
+        onPayPart = { input ->
+            menuOpen = false
+            onPayAmount(input)
+        },
+        onEdit = {
+            menuOpen = false
+            onEdit()
+        },
+        onChangeType = { type ->
+            menuOpen = false
+            onChangeType(type)
+        },
+        onHistory = {
+            menuOpen = false
+            onOpenHistory()
+        },
+        onDelete = {
+            menuOpen = false
+            onDelete()
+        },
+        onRestore = {
+            menuOpen = false
+            onRestore()
+        },
+    )
+    }
+}
+
+private enum class RowMenuPage { MAIN, PAY_PART, CHANGE_TYPE }
+
+@Composable
+private fun RowActionsMenu(
+    row: RowView,
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    onPayPart: (String) -> Unit,
+    onEdit: () -> Unit,
+    onChangeType: (ItemType) -> Unit,
+    onHistory: () -> Unit,
+    onDelete: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    var page by remember(expanded) { mutableStateOf(RowMenuPage.MAIN) }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier
+            .width(272.dp)
+            .testTag("row-menu-${row.item.id}"),
+    ) {
+        Column(modifier = Modifier.animateContentSize(tween(180))) {
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val transform = if (forward) {
+                        (slideInHorizontally(tween(200)) { it } + fadeIn(tween(160))) togetherWith
+                            (slideOutHorizontally(tween(200)) { -it } + fadeOut(tween(120)))
+                    } else {
+                        (slideInHorizontally(tween(200)) { -it } + fadeIn(tween(160))) togetherWith
+                            (slideOutHorizontally(tween(200)) { it } + fadeOut(tween(120)))
+                    }
+                    transform.using(SizeTransform(clip = false))
+                },
+                label = "row-menu-page",
+            ) { current ->
+                when (current) {
+                    RowMenuPage.MAIN -> RowMenuMain(
+                        row = row,
+                        onPayPart = { page = RowMenuPage.PAY_PART },
+                        onChangeType = { page = RowMenuPage.CHANGE_TYPE },
+                        onEdit = onEdit,
+                        onHistory = onHistory,
+                        onDelete = onDelete,
+                        onRestore = onRestore,
+                    )
+
+                    RowMenuPage.PAY_PART -> RowMenuPayPart(
+                        row = row,
+                        onBack = { page = RowMenuPage.MAIN },
+                        onSave = onPayPart,
+                    )
+
+                    RowMenuPage.CHANGE_TYPE -> RowMenuChangeType(
+                        row = row,
+                        onBack = { page = RowMenuPage.MAIN },
+                        onPick = onChangeType,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowMenuMain(
+    row: RowView,
+    onPayPart: () -> Unit,
+    onChangeType: () -> Unit,
+    onEdit: () -> Unit,
+    onHistory: () -> Unit,
+    onDelete: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("menu-page-main")) {
+        if (row.item.archived) {
+            DropdownMenuItem(
+                text = { Text("Restore") },
+                onClick = onRestore,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("menu-restore"),
+            )
+        } else if (row.canPay) {
+            DropdownMenuItem(
+                text = { Text("Pay part") },
+                onClick = onPayPart,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("menu-pay-part"),
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Edit") },
+            onClick = onEdit,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("menu-edit"),
+        )
+        DropdownMenuItem(
+            text = { Text("Change type") },
+            onClick = onChangeType,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("menu-change-type"),
+        )
+        DropdownMenuItem(
+            text = { Text("History") },
+            onClick = onHistory,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("menu-history"),
+        )
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        DropdownMenuItem(
+            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+            onClick = onDelete,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("menu-delete"),
+        )
+    }
+}
+
+@Composable
+private fun RowMenuHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(start = 4.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .testTag("row-menu-back")
+                .semantics { contentDescription = "Back" }
+                .clickable(role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "←",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun RowMenuPayPart(
+    row: RowView,
+    onBack: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var amount by remember(row.item.id) { mutableStateOf(row.amountInput) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("menu-page-pay-part"),
+    ) {
+        RowMenuHeader(title = "Pay part", onBack = onBack)
+        Text(
+            text = "Outstanding ${row.amountText}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        OutlinedTextField(
+            value = amount,
+            onValueChange = { amount = it },
+            label = { Text("Amount") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("menu-pay-amount"),
+        )
+        Button(
+            onClick = { onSave(amount) },
+            enabled = amount.isNotBlank(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .heightIn(min = 48.dp)
+                .testTag("menu-pay-save"),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Record payment")
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun RowMenuChangeType(
+    row: RowView,
+    onBack: () -> Unit,
+    onPick: (ItemType) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("menu-page-change-type"),
+    ) {
+        RowMenuHeader(title = "Change type", onBack = onBack)
+        ItemType.entries.forEach { type ->
+            DropdownMenuItem(
+                text = { Text(rowMenuTypeLabel(type)) },
+                trailingIcon = if (type == row.item.itemType) {
+                    { Text("✓", color = MaterialTheme.colorScheme.primary) }
+                } else {
+                    null
+                },
+                onClick = { onPick(type) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("menu-type-${type.name}"),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+private fun rowMenuTypeLabel(type: ItemType): String = when (type) {
+    ItemType.CREDIT -> "Credit"
+    ItemType.BILL -> "Bill"
+    ItemType.LOAN -> "Loan"
 }
 
 private fun rowMetaRest(row: RowView): String {
