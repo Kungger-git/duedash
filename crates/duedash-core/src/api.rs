@@ -10,12 +10,12 @@ use crate::error::{CoreError, CoreResult};
 use crate::model::{Item, RepeatRule, Suggestion, build_item, suggest_from_name};
 use crate::store::{
     CommitRequest, commit_request, get_item_details, last_used_type, list_history, load_all_items,
-    load_payment, open_database,
+    load_payment, open_database, purge_deleted,
 };
 use crate::transition::{apply_payment, apply_undo_payment, payment_amount};
 use crate::view::{
-    AgendaEntry, HistoryPage, HomeQuery, HomeView, ItemDetails, ReminderEvent, agenda_entries,
-    build_home, reminder_events,
+    AgendaEntry, HistoryPage, HomeQuery, HomeView, ItemDetails, RecentlyDeletedPage, ReminderEvent,
+    agenda_entries, build_home, recently_deleted_rows, reminder_events,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -34,6 +34,8 @@ pub struct CommitOutcome {
     /// The payment created (or the original payment on an idempotent replay) for a
     /// MarkPaid command. Present even when no fresh UndoOffer is returned.
     pub payment_id: Option<String>,
+    /// Item touched by the committed command (used by the UI to highlight an undo).
+    pub item_id: Option<String>,
     /// Present when the write failed and the optimistic view was rolled back.
     pub failure: Option<Failure>,
 }
@@ -118,13 +120,27 @@ impl DueDash {
     pub fn set_query(&self, query: HomeQuery) -> CoreResult<HomeView> {
         query.today.validate()?;
         let mut session = self.lock()?;
+        let today = query.today;
         session.query = query;
+        purge_deleted(&mut session.conn, today)?;
         session.view()
     }
 
     /// Returns the current projection for the existing query (authoritative + pending).
     pub fn refresh(&self) -> CoreResult<HomeView> {
-        self.lock()?.view()
+        let mut session = self.lock()?;
+        let today = session.query.today;
+        purge_deleted(&mut session.conn, today)?;
+        session.view()
+    }
+
+    /// Soft-deleted items still inside the 30-day restorable window.
+    pub fn recently_deleted(&self) -> CoreResult<RecentlyDeletedPage> {
+        let mut session = self.lock()?;
+        let today = session.query.today;
+        purge_deleted(&mut session.conn, today)?;
+        let items = session.items_with_pending()?;
+        Ok(recently_deleted_rows(&items, today))
     }
 
     /// Upcoming/overdue active dues ordered by due date then name, for the home widget.
@@ -237,6 +253,7 @@ impl DueDash {
                     view,
                     undo: effect.undo,
                     payment_id: effect.payment_id,
+                    item_id: effect.item_id,
                     failure: None,
                 })
             }
@@ -246,6 +263,7 @@ impl DueDash {
                     view,
                     undo: None,
                     payment_id: None,
+                    item_id: None,
                     failure: Some(Failure::from(&error)),
                 })
             }
@@ -432,6 +450,7 @@ fn simulate_command(
             }
             let mut next = current.clone();
             next.deleted = true;
+            next.deleted_at = Some(request.today);
             next.revision = current.revision + 1;
             items[index] = next;
         }
@@ -444,6 +463,7 @@ fn simulate_command(
             }
             let mut next = current.clone();
             next.deleted = false;
+            next.deleted_at = None;
             next.revision = current.revision + 1;
             items[index] = next;
         }
@@ -1195,6 +1215,131 @@ mod tests {
         assert!(matches!(err, CoreError::Restore { .. }));
         assert_eq!(other.refresh().unwrap().totals.outstanding_cents, 3_500_000);
         let _ = core.export_backup().unwrap();
+    }
+
+    #[test]
+    fn soft_delete_survives_reopen_and_recently_deleted_purges_after_30_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retention.db");
+        let path = path.to_str().unwrap().to_string();
+        let today = d(2027, 1, 1);
+        let (item_id, payment_id) = {
+            let core = DueDash::new(path.clone()).unwrap();
+            core.set_query(HomeQuery::new(today, TypeFilter::All))
+                .unwrap();
+            let id = add_rent(&core);
+            let paid = core
+                .submit(Command::MarkPaid {
+                    item_id: id.clone(),
+                    amount_input: None,
+                    command_id: None,
+                })
+                .unwrap();
+            core.commit(paid.token).unwrap();
+            let deleted = core
+                .submit(Command::DeleteItem {
+                    item_id: id.clone(),
+                })
+                .unwrap();
+            let outcome = core.commit(deleted.token).unwrap();
+            assert_eq!(
+                outcome.undo.as_ref().unwrap().item_id.as_deref(),
+                Some(id.as_str())
+            );
+            assert!(outcome.view.sections.iter().all(|s| s.rows.is_empty()));
+            let payment_id = core
+                .history(None)
+                .unwrap()
+                .payments
+                .first()
+                .unwrap()
+                .id
+                .clone();
+            (id, payment_id)
+        };
+
+        // Reopen the same SQLite file (process death) on day 9: the tombstone remains
+        // and the payment is still in history but not undoable while deleted.
+        let core = DueDash::new(path.clone()).unwrap();
+        core.set_query(HomeQuery::new(d(2027, 1, 10), TypeFilter::All))
+            .unwrap();
+        let deleted = core.recently_deleted().unwrap();
+        assert_eq!(deleted.rows.len(), 1);
+        assert_eq!(deleted.rows[0].item_id, item_id);
+        assert_eq!(deleted.rows[0].deleted_on, today);
+        assert_eq!(deleted.rows[0].days_left, 21);
+        assert!(deleted.rows[0].can_restore);
+        let history = core.history(None).unwrap();
+        assert_eq!(history.total_count, 1);
+        assert!(!history.payments[0].can_undo);
+        assert_eq!(history.payments[0].id, payment_id);
+
+        // Restore from the recent list brings the row back with its history intact.
+        let restore = core
+            .submit(Command::UndoDelete {
+                item_id: item_id.clone(),
+            })
+            .unwrap();
+        let restored = core.commit(restore.token).unwrap();
+        assert!(restored.failure.is_none());
+        assert!(core.recently_deleted().unwrap().rows.is_empty());
+        assert_eq!(restored.view.totals.outstanding_cents, 1_500_000);
+        assert!(core.history(None).unwrap().payments[0].can_undo);
+
+        // Delete again; day 30 is still inside the window, day 31 purges item + payments.
+        let delete_again = core
+            .submit(Command::DeleteItem {
+                item_id: item_id.clone(),
+            })
+            .unwrap();
+        core.commit(delete_again.token).unwrap();
+        core.set_query(HomeQuery::new(d(2027, 2, 8), TypeFilter::All))
+            .unwrap();
+        assert_eq!(core.recently_deleted().unwrap().rows.len(), 1);
+        core.set_query(HomeQuery::new(d(2027, 2, 9), TypeFilter::All))
+            .unwrap();
+        assert!(core.recently_deleted().unwrap().rows.is_empty());
+        assert_eq!(debug_counts(&core), (0, 0));
+    }
+
+    #[test]
+    fn restore_deleted_row_returns_to_its_sorted_place() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        for (name, amount, due) in [
+            ("Internet", "1000", d(2027, 1, 8)),
+            ("Car Loan", "20000", d(2027, 1, 28)),
+        ] {
+            let p = core
+                .submit(Command::AddItem {
+                    draft: crate::model::ItemDraft {
+                        name: name.into(),
+                        amount_input: amount.into(),
+                        due_date: due,
+                        item_type: ItemType::Bill,
+                        repeat_rule: RepeatRule::Monthly,
+                        installments: None,
+                        amount_mode: None,
+                    },
+                })
+                .unwrap();
+            core.commit(p.token).unwrap();
+        }
+        let before = rows(&core.refresh().unwrap());
+        let deleted = core
+            .submit(Command::DeleteItem {
+                item_id: rent_id.clone(),
+            })
+            .unwrap();
+        core.commit(deleted.token).unwrap();
+        let restore = core
+            .submit(Command::UndoDelete {
+                item_id: rent_id.clone(),
+            })
+            .unwrap();
+        let outcome = core.commit(restore.token).unwrap();
+        assert_eq!(outcome.item_id.as_deref(), Some(rent_id.as_str()));
+        assert_eq!(rows(&outcome.view), before);
     }
 
     #[test]

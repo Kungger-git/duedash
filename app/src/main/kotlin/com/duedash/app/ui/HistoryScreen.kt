@@ -26,6 +26,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,8 +39,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.duedash.app.ui.theme.LocalDueDashPalette
+import com.duedash.core.DeletedRow
 import com.duedash.core.HistoryPage
 import com.duedash.core.PaymentView
+import com.duedash.core.RecentlyDeletedPage
 
 /**
  * Every payment, newest first. Undo is offered only on the latest non-undone payment
@@ -47,7 +53,10 @@ fun HistoryScreen(
     history: HistoryPage?,
     onBack: () -> Unit,
     onUndoPayment: (String) -> Unit,
+    recentlyDeleted: RecentlyDeletedPage? = null,
+    onRestoreDeleted: (String) -> Unit = {},
 ) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -83,51 +92,174 @@ fun HistoryScreen(
             }
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            when {
-                history == null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterPill(
+                    label = "Payments",
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    modifier = Modifier.testTag("history-tab-payments"),
+                )
+                FilterPill(
+                    label = if (recentlyDeleted == null) {
+                        "Recently deleted"
+                    } else {
+                        "Recently deleted (${recentlyDeleted.rows.size})"
+                    },
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    modifier = Modifier.testTag("history-tab-deleted"),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                if (tab == 0) {
+                    when {
+                        history == null -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
 
-                history.payments.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = "No payments yet",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Payments you record will show up here, with a single-tap undo for the latest one.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+                        history.payments.isEmpty() -> {
+                            EmptyHistoryMessage(
+                                title = "No payments yet",
+                                body = "Payments you record will show up here, with a single-tap undo for the latest one.",
+                            )
+                        }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(history.payments, key = { it.id }) { payment ->
-                            HistoryCard(payment = payment, onUndoPayment = onUndoPayment)
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(history.payments, key = { it.id }) { payment ->
+                                    HistoryCard(payment = payment, onUndoPayment = onUndoPayment)
+                                }
+                            }
                         }
                     }
+                } else {
+                    val page = recentlyDeleted
+                    when {
+                        page == null -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        page.rows.isEmpty() -> {
+                            EmptyHistoryMessage(
+                                title = "No recently deleted items",
+                                body = "Deleted items stay here for 30 days so you can restore them.",
+                            )
+                        }
+
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("recently-deleted-list"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(page.rows, key = { it.itemId }) { row ->
+                                    DeletedCard(row = row, onRestore = { onRestoreDeleted(row.itemId) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyHistoryMessage(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun DeletedCard(row: DeletedRow, onRestore: () -> Unit) {
+    val palette = LocalDueDashPalette.current
+    val daysText = if (row.daysLeft == 1L) "1 day left" else "${row.daysLeft} days left"
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("deleted-item-${row.itemId}"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, palette.cardBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = row.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${row.amountText} · ${row.typeLabel}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Due ${row.dueText} · deleted ${row.deletedOnText} · $daysText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (row.canRestore) {
+                TextButton(
+                    onClick = onRestore,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("restore-deleted-${row.itemId}"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text("Restore")
                 }
             }
         }

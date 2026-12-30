@@ -21,7 +21,10 @@ use crate::view::{
     build_row, repeat_detail,
 };
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Soft-deleted items stay restorable for 30 local calendar days.
+pub const RECENTLY_DELETED_DAYS: i64 = 30;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE items (
@@ -73,6 +76,11 @@ CREATE TABLE preferences (
 );
 "#;
 
+const MIGRATION_2: &str = r#"
+ALTER TABLE items ADD COLUMN deleted_at TEXT;
+CREATE INDEX items_deleted_at ON items(deleted_at);
+"#;
+
 pub fn open_database(path: &str) -> CoreResult<Connection> {
     let mut conn = Connection::open(path).map_err(db_err)?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
@@ -86,7 +94,7 @@ pub fn open_database(path: &str) -> CoreResult<Connection> {
 }
 
 pub fn migrate(conn: &mut Connection) -> CoreResult<()> {
-    let migrations: [&str; 1] = [MIGRATION_1];
+    let migrations: [&str; 2] = [MIGRATION_1, MIGRATION_2];
     loop {
         // Read the version inside the immediate transaction so two connections opening a
         // brand-new database at the same time cannot both apply the same migration.
@@ -138,6 +146,7 @@ struct RawItem {
     amount_is_estimate: i64,
     archived: i64,
     deleted: i64,
+    deleted_at: Option<String>,
     revision: i64,
 }
 
@@ -148,6 +157,12 @@ impl RawItem {
         let amount_mode = AmountMode::from_db(&self.amount_mode)?;
         let due_date =
             CivilDate::parse_iso(&self.due_date).map_err(|e| CoreError::storage(e.to_string()))?;
+        let deleted_at = match self.deleted_at {
+            Some(text) => {
+                Some(CivilDate::parse_iso(&text).map_err(|e| CoreError::storage(e.to_string()))?)
+            }
+            None => None,
+        };
         validate_installments(
             self.installments_paid.unwrap_or(0),
             self.installments_total.unwrap_or(1),
@@ -169,6 +184,7 @@ impl RawItem {
             amount_is_estimate: self.amount_is_estimate != 0,
             archived: self.archived != 0,
             deleted: self.deleted != 0,
+            deleted_at,
             revision: self.revision,
         })
     }
@@ -190,6 +206,7 @@ fn raw_item_from_row(row: &Row<'_>) -> rusqlite::Result<RawItem> {
         amount_is_estimate: row.get("amount_is_estimate")?,
         archived: row.get("archived")?,
         deleted: row.get("deleted")?,
+        deleted_at: row.get("deleted_at")?,
         revision: row.get("revision")?,
     })
 }
@@ -219,11 +236,12 @@ pub fn load_item(conn: &Connection, id: &str) -> CoreResult<Option<Item>> {
 }
 
 pub(crate) fn insert_item(conn: &Connection, item: &Item) -> CoreResult<()> {
+    let deleted_at = item.deleted_at.as_ref().map(|date| date.to_iso());
     conn.execute(
         "INSERT INTO items (id, name, item_type, amount_cents, full_amount_cents, due_date,
              repeat_rule, anchor_day, installments_paid, installments_total, amount_mode,
-             amount_is_estimate, archived, deleted, revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             amount_is_estimate, archived, deleted, deleted_at, revision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             item.id,
             item.name,
@@ -239,6 +257,7 @@ pub(crate) fn insert_item(conn: &Connection, item: &Item) -> CoreResult<()> {
             i64::from(item.amount_is_estimate),
             i64::from(item.archived),
             i64::from(item.deleted),
+            deleted_at,
             item.revision,
         ],
     )
@@ -257,8 +276,9 @@ fn update_item_at_revision(
             "UPDATE items SET name = ?1, item_type = ?2, amount_cents = ?3,
                  full_amount_cents = ?4, due_date = ?5, repeat_rule = ?6, anchor_day = ?7,
                  installments_paid = ?8, installments_total = ?9, amount_mode = ?10,
-                 amount_is_estimate = ?11, archived = ?12, deleted = ?13, revision = ?14
-             WHERE id = ?15 AND revision = ?16",
+                 amount_is_estimate = ?11, archived = ?12, deleted = ?13, deleted_at = ?14,
+                 revision = ?15
+             WHERE id = ?16 AND revision = ?17",
             params![
                 item.name,
                 item.item_type.as_db(),
@@ -273,6 +293,7 @@ fn update_item_at_revision(
                 i64::from(item.amount_is_estimate),
                 i64::from(item.archived),
                 i64::from(item.deleted),
+                item.deleted_at.as_ref().map(|date| date.to_iso()),
                 item.revision,
                 item.id,
                 expected_revision,
@@ -555,12 +576,52 @@ pub fn get_item_details(
         .filter(|item| !item.deleted)
         .ok_or_else(|| CoreError::not_found("That item no longer exists."))?;
     let payments = payment_views(conn, Some(item_id))?;
+    let total_paid_cents: i64 = payments
+        .iter()
+        .filter(|payment| !payment.undone)
+        .map(|payment| payment.amount_cents)
+        .sum();
+    let payment_count = payments.len() as i64;
     Ok(ItemDetails {
         row: build_row(&item, today),
         payments,
         repeat_detail: repeat_detail(&item),
         amount_mode_detail: amount_mode_description(item.amount_mode),
+        total_paid_cents,
+        total_paid_text: format_php(total_paid_cents),
+        payment_count,
     })
+}
+
+/// Physically removes soft-deleted items (and their payments) once the 30-day
+/// restorable window has elapsed. Legacy deleted rows without a timestamp receive
+/// `today` so they get a full window instead of disappearing unexpectedly.
+pub fn purge_deleted(conn: &mut Connection, today: CivilDate) -> CoreResult<usize> {
+    today.validate()?;
+    let cutoff = today.add_days(-RECENTLY_DELETED_DAYS)?.to_iso();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    tx.execute(
+        "UPDATE items SET deleted_at = ?1 WHERE deleted = 1 AND deleted_at IS NULL",
+        params![today.to_iso()],
+    )
+    .map_err(db_err)?;
+    tx.execute(
+        "DELETE FROM payments WHERE item_id IN (
+             SELECT id FROM items WHERE deleted = 1 AND deleted_at IS NOT NULL AND deleted_at <= ?1
+         )",
+        params![cutoff],
+    )
+    .map_err(db_err)?;
+    let removed = tx
+        .execute(
+            "DELETE FROM items WHERE deleted = 1 AND deleted_at IS NOT NULL AND deleted_at <= ?1",
+            params![cutoff],
+        )
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    Ok(removed)
 }
 
 /// Internal write request generated by the session. `command_id`, item/payment IDs and
@@ -695,7 +756,7 @@ pub fn commit_request(conn: &mut Connection, request: &CommitRequest) -> CoreRes
                 applied: true,
                 undo: Some(UndoOffer {
                     payment_id: Some(payment_id.clone()),
-                    item_id: None,
+                    item_id: Some(item_id.clone()),
                     message,
                 }),
                 payment_id: Some(payment_id),
@@ -754,6 +815,7 @@ pub fn commit_request(conn: &mut Connection, request: &CommitRequest) -> CoreRes
             let expected = check_revision(&current, request.expected_revision)?;
             let mut next = current.clone();
             next.deleted = true;
+            next.deleted_at = Some(request.today);
             next.revision = current.revision + 1;
             update_item_at_revision(&tx, &next, expected)?;
             insert_command(
@@ -784,6 +846,7 @@ pub fn commit_request(conn: &mut Connection, request: &CommitRequest) -> CoreRes
             let expected = check_revision(&current, request.expected_revision)?;
             let mut next = current.clone();
             next.deleted = false;
+            next.deleted_at = None;
             next.revision = current.revision + 1;
             update_item_at_revision(&tx, &next, expected)?;
             insert_command(
@@ -891,13 +954,14 @@ mod tests {
     }
 
     #[test]
-    fn migration_creates_schema_at_version_one_and_is_idempotent() {
+    fn migration_creates_schema_and_is_idempotent() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(version, 2);
         migrate(&mut conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -907,6 +971,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 4);
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'deleted_at'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 1);
+    }
+
+    #[test]
+    fn migration_v1_to_v2_adds_deleted_at_without_losing_items() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_1).unwrap();
+        conn.pragma_update(None, "user_version", 1_i64).unwrap();
+        conn.execute(
+            "INSERT INTO items (id, name, item_type, amount_cents, full_amount_cents, due_date,
+                 repeat_rule, anchor_day, installments_paid, installments_total, amount_mode,
+                 amount_is_estimate, archived, deleted, revision)
+             VALUES ('i1','Rent','bill',10000,10000,'2027-01-06','monthly',6,NULL,NULL,
+                 'estimate',0,0,0,1)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let item = load_item(&conn, "i1").unwrap().unwrap();
+        assert_eq!(item.name, "Rent");
+        assert_eq!(item.deleted_at, None);
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
     }
 
     #[test]

@@ -230,6 +230,36 @@ class DataFlowTest {
     }
 
     @Test
+    fun deletedItemStaysInRecentlyDeletedAndRestoresToHome() {
+        seed(addItem("Internet", "1299.50", CivilDate(2027, 1, 22)))
+        showRoot()
+        val id = viewModel.state.value.view!!.sections.flatMap { it.rows }.first().item.id
+
+        viewModel.delete(id)
+        waitForState { it.view?.hasAnyItems == false }
+        waitForText("Deleted Internet")
+
+        compose.onNodeWithTag("open-history").performClick()
+        waitForState { it.historyOpen && it.history != null && it.recentlyDeleted != null }
+        compose.onNodeWithTag("history-tab-deleted").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("deleted-item-$id").assertIsDisplayed()
+        waitForText("30 days left")
+
+        compose.onNodeWithTag("restore-deleted-$id").performClick()
+        waitForState {
+            it.view?.hasAnyItems == true &&
+                it.view?.totals?.outstandingCents == 129_950L &&
+                it.recentlyDeleted?.rows?.isEmpty() == true
+        }
+
+        compose.onNodeWithTag("history-back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Internet").assertIsDisplayed()
+        compose.onNodeWithTag("total-outstanding").assertTextContains("₱1,299.50")
+    }
+
+    @Test
     fun settingsDataRowsInvokeTheirActions() {
         var importClicks = 0
         var exportClicks = 0

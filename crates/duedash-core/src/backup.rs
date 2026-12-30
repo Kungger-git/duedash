@@ -99,6 +99,11 @@ fn validate_backup_item(item: &Item, label: &str) -> CoreResult<()> {
             "The backup contains a deleted item and cannot be restored.",
         ));
     }
+    if item.deleted_at.is_some() {
+        return Err(CoreError::restore(format!(
+            "The backup contains an item with a deletion timestamp ({label})."
+        )));
+    }
     item.due_date.validate().map_err(|_| {
         CoreError::restore(format!(
             "The backup contains an item with an invalid due date ({label})."

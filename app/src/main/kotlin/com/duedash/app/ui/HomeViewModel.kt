@@ -23,6 +23,7 @@ import com.duedash.core.ItemDraft
 import com.duedash.core.ItemPatch
 import com.duedash.core.ItemType
 import com.duedash.core.QuickDateAction
+import com.duedash.core.RecentlyDeletedPage
 import com.duedash.core.RepeatRule
 import com.duedash.core.TypeFilter
 import com.duedash.core.anchorDayFor
@@ -31,6 +32,7 @@ import com.duedash.core.quickDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +94,10 @@ data class HomeUiState(
     val completedExpanded: Boolean = false,
     val historyOpen: Boolean = false,
     val history: HistoryPage? = null,
+    val historyItemId: String? = null,
+    val recentlyDeleted: RecentlyDeletedPage? = null,
+    /** Row briefly highlighted after a successful Undo. */
+    val highlight: RowHighlight? = null,
     val activeSheet: ActiveSheet? = null,
     val addForm: AddForm? = null,
     val editForms: Map<String, EditForm> = emptyMap(),
@@ -114,6 +120,8 @@ data class HomeUiState(
 
 data class DataNotice(val id: Long, val text: String)
 
+data class RowHighlight(val itemId: String, val token: Long)
+
 sealed interface UndoAction {
     data class Payment(val paymentId: String) : UndoAction
     data class Delete(val itemId: String) : UndoAction
@@ -122,6 +130,8 @@ sealed interface UndoAction {
 sealed interface UiEvent {
     data class Message(val text: String) : UiEvent
     data class Undo(val message: String, val action: UndoAction) : UiEvent
+    /** Shown with a check mark for about a second after an Undo succeeds. */
+    data object UndoRestored : UiEvent
 }
 
 /**
@@ -142,6 +152,7 @@ class HomeViewModel(
     private val mutex = Mutex()
     private var suggestJob: Job? = null
     private val noticeIds = java.util.concurrent.atomic.AtomicLong(0)
+    private val highlightIds = java.util.concurrent.atomic.AtomicLong(0)
 
     init {
         viewModelScope.launch {
@@ -226,15 +237,27 @@ class HomeViewModel(
         _events.trySend(UiEvent.Message(text))
     }
 
-    fun openHistory() {
-        _state.update { it.copy(historyOpen = true, history = null) }
+    fun openHistory(itemId: String? = null) {
+        _state.update {
+            it.copy(
+                historyOpen = true,
+                history = null,
+                historyItemId = itemId,
+                recentlyDeleted = null,
+            )
+        }
         viewModelScope.launch {
             mutex.withLock { refreshHistoryLocked() }
         }
     }
 
     fun closeHistory() {
-        _state.update { it.copy(historyOpen = false) }
+        _state.update { it.copy(historyOpen = false, historyItemId = null) }
+    }
+
+    /** Restores a row from the Recently deleted list and refreshes both history tabs. */
+    fun restoreDeleted(itemId: String) {
+        undoDelete(itemId)
     }
 
     fun reloadHistory() {
@@ -660,6 +683,20 @@ class HomeViewModel(
         }
 
         val ok = announce(outcome)
+        if (ok && (command is Command.UndoPayment || command is Command.UndoDelete)) {
+            val restoredId = outcome.itemId
+            if (restoredId != null) {
+                val token = highlightIds.incrementAndGet()
+                _state.update { it.copy(highlight = RowHighlight(restoredId, token)) }
+                _events.send(UiEvent.UndoRestored)
+                viewModelScope.launch {
+                    delay(1_000)
+                    _state.update { current ->
+                        if (current.highlight?.token == token) current.copy(highlight = null) else current
+                    }
+                }
+            }
+        }
         refreshDetailsLocked()
         if (_state.value.historyOpen) refreshHistoryLocked()
         return ok
@@ -721,14 +758,22 @@ class HomeViewModel(
 
     private suspend fun refreshHistoryLocked() {
         if (!_state.value.historyOpen) return
+        val itemId = _state.value.historyItemId
         val history = try {
-            repository.history(null)
+            repository.history(itemId)
         } catch (error: Throwable) {
             rethrowIfCancelled(error)
             _events.send(UiEvent.Message(error.userMessage()))
             return
         }
-        _state.update { it.copy(history = history) }
+        val recentlyDeleted = try {
+            repository.recentlyDeleted()
+        } catch (error: Throwable) {
+            rethrowIfCancelled(error)
+            _events.send(UiEvent.Message(error.userMessage()))
+            return
+        }
+        _state.update { it.copy(history = history, recentlyDeleted = recentlyDeleted) }
     }
 
     // ---- Import / export / backup ---------------------------------------------------

@@ -90,6 +90,28 @@ pub struct ItemDetails {
     pub payments: Vec<PaymentView>,
     pub repeat_detail: String,
     pub amount_mode_detail: String,
+    pub total_paid_cents: i64,
+    pub total_paid_text: String,
+    pub payment_count: i64,
+}
+
+/// One row in the 30-day Recently deleted list.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DeletedRow {
+    pub item_id: String,
+    pub name: String,
+    pub type_label: String,
+    pub amount_text: String,
+    pub due_text: String,
+    pub deleted_on: CivilDate,
+    pub deleted_on_text: String,
+    pub days_left: i64,
+    pub can_restore: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RecentlyDeletedPage {
+    pub rows: Vec<DeletedRow>,
 }
 
 pub fn section_for(item: &Item, today: CivilDate) -> SectionKind {
@@ -235,6 +257,45 @@ pub fn build_home(items: &[Item], query: &HomeQuery) -> CoreResult<HomeView> {
         sections,
         has_any_items,
     })
+}
+
+/// Soft-deleted items still inside the 30-day restorable window, newest deletion first.
+pub fn recently_deleted_rows(items: &[Item], today: CivilDate) -> RecentlyDeletedPage {
+    let retention = crate::store::RECENTLY_DELETED_DAYS;
+    let mut rows: Vec<(CivilDate, &Item, i64)> = items
+        .iter()
+        .filter(|item| item.deleted)
+        .filter_map(|item| {
+            let deleted_on = item.deleted_at?;
+            let elapsed = deleted_on.days_until(today);
+            if elapsed < 0 || elapsed > retention {
+                return None;
+            }
+            Some((deleted_on, item, (retention - elapsed).max(0)))
+        })
+        .collect();
+    rows.sort_by(|(da, a, _), (db, b, _)| {
+        db.cmp(da)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    RecentlyDeletedPage {
+        rows: rows
+            .into_iter()
+            .map(|(deleted_on, item, days_left)| DeletedRow {
+                item_id: item.id.clone(),
+                name: item.name.clone(),
+                type_label: item.item_type.label().to_string(),
+                amount_text: item.amount_text(),
+                due_text: format_long_date(item.due_date),
+                deleted_on,
+                deleted_on_text: format_long_date(deleted_on),
+                days_left,
+                can_restore: true,
+            })
+            .collect(),
+    }
 }
 
 /// One active due shown in the home-screen widget. Amounts and status text are

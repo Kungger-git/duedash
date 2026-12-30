@@ -196,6 +196,30 @@ class HomeScreenTest {
     }
 
     @Test
+    fun undoToastShowsCountdownThenRestoredCheckAndHighlight() {
+        seed(addItem("Rent", "15000", CivilDate(2027, 1, 6)))
+        showHome()
+
+        compose.onNodeWithContentDescription("Mark Rent paid").performClick()
+        waitForText("Marked Rent paid")
+        compose.onNodeWithTag("undo-toast").assertIsDisplayed()
+        compose.onNodeWithTag("undo-button").assertIsDisplayed()
+
+        compose.onNodeWithTag("undo-button").performClick()
+        waitForState { it.highlight != null && it.view?.totals?.overdueCents == 1_500_000L }
+        waitForText("Restored")
+        compose.onNodeWithTag("restored-toast").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Restored, check mark").assertIsDisplayed()
+        compose.onNodeWithText("✓").assertIsDisplayed()
+        compose.onNodeWithTag("total-overdue").assertTextContains("₱15,000.00")
+
+        // Highlight lasts about a second, then clears.
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofMillis(1_100))
+        waitForState { it.highlight == null }
+    }
+
+    @Test
     fun addItemThroughSheetSavesAndShowsRow() {
         showHome()
         compose.onNodeWithText("Add first item").performClick()

@@ -69,7 +69,7 @@ impl Command {
 pub struct UndoOffer {
     /// Present for a payment undo.
     pub payment_id: Option<String>,
-    /// Present for undoing a soft delete.
+    /// The item affected by the payment or soft delete.
     pub item_id: Option<String>,
     pub message: String,
 }

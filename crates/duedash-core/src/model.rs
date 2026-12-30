@@ -201,6 +201,10 @@ pub struct Item {
     pub amount_is_estimate: bool,
     pub archived: bool,
     pub deleted: bool,
+    /// Local calendar day the item was soft-deleted. Deleted items stay restorable
+    /// for 30 days and are then purged. `None` for live items (and legacy rows).
+    #[serde(default)]
+    pub deleted_at: Option<CivilDate>,
     #[serde(default)]
     pub revision: i64,
 }
@@ -370,6 +374,7 @@ pub fn build_item(id: String, draft: &ItemDraft) -> CoreResult<Item> {
         amount_is_estimate: false,
         archived,
         deleted: false,
+        deleted_at: None,
         revision: 0,
     };
     validate_anchor(item.anchor_day, item.repeat_rule)?;

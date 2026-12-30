@@ -12,6 +12,7 @@ import com.duedash.core.ImportOutcome
 import com.duedash.core.ImportPreview
 import com.duedash.core.ItemDetails
 import com.duedash.core.PendingView
+import com.duedash.core.RecentlyDeletedPage
 import com.duedash.core.ReminderEvent
 import com.duedash.core.Suggestion
 import com.duedash.core.TypeFilter
@@ -80,6 +81,10 @@ class DueDashRepository(
 
     suspend fun history(itemId: String? = null): com.duedash.core.HistoryPage = onCore {
         core.history(itemId)
+    }
+
+    suspend fun recentlyDeleted(): RecentlyDeletedPage = onCore {
+        core.recentlyDeleted()
     }
 
     suspend fun suggest(name: String): Suggestion = onCore { core.suggest(name) }

@@ -345,8 +345,10 @@ fun DueDashRoot(
                     BackHandler(onBack = close)
                     HistoryScreen(
                         history = state.history,
+                        recentlyDeleted = state.recentlyDeleted,
                         onBack = close,
                         onUndoPayment = viewModel::undoPayment,
+                        onRestoreDeleted = viewModel::restoreDeleted,
                     )
                 }
 

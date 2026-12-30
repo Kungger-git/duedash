@@ -2,7 +2,12 @@
 
 package com.duedash.app.ui
 
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -40,7 +45,6 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -51,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,11 +65,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -84,11 +92,12 @@ import com.duedash.core.SectionKind
 import com.duedash.core.SectionView
 import com.duedash.core.Totals
 import com.duedash.core.TypeFilter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
-private const val UNDO_SNACKBAR_MS = 6_000L
+private const val UNDO_TIMEOUT_MS = 6_000L
+private const val RESTORED_TOAST_MS = 1_200L
 
 @Composable
 fun HomeScreen(
@@ -104,8 +113,12 @@ fun HomeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var undoToast by remember { mutableStateOf<UndoToastState?>(null) }
+    var toastSeq by remember { mutableLongStateOf(0L) }
 
-    // Events are collected latest-first: a new Undo/rollback message replaces the old one.
+    // Events are collected latest-first: a new action replaces the toast, earlier actions
+    // stay available from History (payments) or Recently deleted (deletions).
     LaunchedEffect(viewModel) {
         viewModel.events.collectLatest { event ->
             when (event) {
@@ -118,23 +131,43 @@ fun HomeScreen(
                 }
 
                 is UiEvent.Undo -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    val result = withTimeoutOrNull(UNDO_SNACKBAR_MS) {
-                        snackbarHostState.showSnackbar(
-                            message = event.message,
-                            actionLabel = "Undo",
-                            withDismissAction = false,
-                            duration = SnackbarDuration.Indefinite,
-                        )
-                    }
-                    if (result == SnackbarResult.ActionPerformed) {
-                        viewModel.performUndo(event.action)
-                    } else if (result == null) {
-                        snackbarHostState.currentSnackbarData?.dismiss()
-                    }
+                    val id = ++toastSeq
+                    undoToast = UndoToastState(
+                        id = id,
+                        message = event.message,
+                        action = event.action,
+                        restored = false,
+                        startedAtMs = android.os.SystemClock.elapsedRealtime(),
+                    )
+                }
+
+                UiEvent.UndoRestored -> {
+                    val id = ++toastSeq
+                    undoToast = UndoToastState(
+                        id = id,
+                        message = "Restored",
+                        action = null,
+                        restored = true,
+                        startedAtMs = android.os.SystemClock.elapsedRealtime(),
+                    )
                 }
             }
         }
+    }
+
+    val currentToast = undoToast
+    LaunchedEffect(currentToast?.id) {
+        val toast = currentToast ?: return@LaunchedEffect
+        val timeout = if (toast.restored) RESTORED_TOAST_MS else recommendedUndoTimeout(context)
+        // Countdown progress may be driven by the test frame clock, which can run faster
+        // than wall time. Dismiss only once the real timeout has actually elapsed.
+        while (true) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - toast.startedAtMs
+            val remaining = timeout - elapsed
+            if (remaining <= 0) break
+            delay(remaining)
+        }
+        if (undoToast?.id == toast.id) undoToast = null
     }
 
     var dateEdit by remember { mutableStateOf<DueDateEdit?>(null) }
@@ -228,6 +261,7 @@ fun HomeScreen(
                         listState = listState,
                         expandedItemId = state.expandedItemId,
                         details = state.details,
+                        highlight = state.highlight,
                         completedExpanded = state.completedExpanded,
                         onToggleCompleted = viewModel::setCompletedExpanded,
                         onToggleRow = viewModel::toggleExpanded,
@@ -317,6 +351,126 @@ fun HomeScreen(
             onDismiss = { dateEdit = null },
         )
     }
+
+    val toast = undoToast
+    if (toast != null) {
+        UndoToastOverlay(
+            toast = toast,
+            onUndo = {
+                val action = toast.action
+                undoToast = null
+                if (action != null) viewModel.performUndo(action)
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(start = 12.dp, end = 12.dp, bottom = 78.dp),
+        )
+    }
+    }
+}
+
+private data class UndoToastState(
+    val id: Long,
+    val message: String,
+    val action: UndoAction?,
+    val restored: Boolean,
+    val startedAtMs: Long,
+)
+
+private fun recommendedUndoTimeout(context: Context): Long {
+    val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        ?: return UNDO_TIMEOUT_MS
+    val flags = AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_TEXT
+    return manager.getRecommendedTimeoutMillis(UNDO_TIMEOUT_MS.toInt(), flags)
+        .toLong()
+        .coerceIn(1_000L, 60_000L)
+}
+
+@Composable
+private fun UndoToastOverlay(
+    toast: UndoToastState,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val timeout = remember(toast.id) {
+        if (toast.restored) RESTORED_TOAST_MS else recommendedUndoTimeout(context)
+    }
+    val progress = remember(toast.id) { Animatable(1f) }
+    LaunchedEffect(toast.id) {
+        if (!toast.restored) {
+            progress.animateTo(0f, tween(timeout.toInt(), easing = LinearEasing))
+        }
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(if (toast.restored) "restored-toast" else "undo-toast")
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                if (toast.restored) contentDescription = "Restored, check mark"
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (toast.restored) {
+                Text(
+                    text = "✓",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = LocalDueDashPalette.current.success,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = toast.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("restored-message"),
+                )
+            } else {
+                CircularProgressIndicator(
+                    progress = { progress.value },
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                    color = MaterialTheme.colorScheme.inversePrimary,
+                    trackColor = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.25f),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = toast.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onUndo,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("undo-button"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "Undo",
+                        color = MaterialTheme.colorScheme.inversePrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -593,6 +747,7 @@ private fun HomeList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     expandedItemId: String?,
     details: ItemDetails?,
+    highlight: RowHighlight?,
     completedExpanded: Boolean,
     onToggleCompleted: (Boolean) -> Unit,
     onToggleRow: (String) -> Unit,
@@ -637,6 +792,7 @@ private fun HomeList(
                         row = row,
                         expanded = expanded,
                         details = if (expanded && details?.row?.item?.id == row.item.id) details else null,
+                        highlighted = highlight?.itemId == row.item.id,
                         onToggle = { onToggleRow(row.item.id) },
                         onPay = { onPay(row.item.id) },
                         onDelete = { onDelete(row.item.id) },
@@ -707,6 +863,7 @@ private fun ItemRow(
     row: RowView,
     expanded: Boolean,
     details: ItemDetails?,
+    highlighted: Boolean = false,
     onToggle: () -> Unit,
     onPay: () -> Unit,
     onDelete: () -> Unit,
@@ -719,6 +876,24 @@ private fun ItemRow(
     val palette = LocalDueDashPalette.current
     val shape = RoundedCornerShape(16.dp)
     val scope = rememberCoroutineScope()
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            highlighted -> MaterialTheme.colorScheme.primary
+            expanded -> MaterialTheme.colorScheme.primary
+            else -> palette.cardBorder
+        },
+        animationSpec = tween(180),
+        label = "row-border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(220),
+        label = "row-highlight",
+    )
     val currentCanPay by rememberUpdatedState(row.canPay)
     val currentOnPay by rememberUpdatedState(onPay)
     val currentOnDelete by rememberUpdatedState(onDelete)
@@ -789,10 +964,10 @@ private fun ItemRow(
                 .testTag("card-${row.item.id}")
                 .animateContentSize(animationSpec = tween(180)),
             shape = shape,
-            color = MaterialTheme.colorScheme.surface,
+            color = containerColor,
             border = BorderStroke(
-                width = 1.dp,
-                color = if (expanded) MaterialTheme.colorScheme.primary else palette.cardBorder,
+                width = if (highlighted) 2.dp else 1.dp,
+                color = borderColor,
             ),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -810,7 +985,11 @@ private fun ItemRow(
                             )
                             .testTag("row-${row.item.id}")
                             .semantics {
-                                stateDescription = if (expanded) "Expanded" else "Collapsed"
+                                stateDescription = when {
+                                    highlighted -> "Restored"
+                                    expanded -> "Expanded"
+                                    else -> "Collapsed"
+                                }
                             }
                             .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
                     ) {
