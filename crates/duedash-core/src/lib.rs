@@ -9,6 +9,7 @@ pub mod import;
 pub mod mask;
 pub mod model;
 pub mod money;
+pub mod search;
 pub mod store;
 pub mod transition;
 pub mod view;

@@ -11,7 +11,9 @@ import com.duedash.core.HomeView
 import com.duedash.core.ImportOutcome
 import com.duedash.core.ImportPreview
 import com.duedash.core.ItemDetails
+import com.duedash.core.PaletteResponse
 import com.duedash.core.PendingView
+import com.duedash.core.RecentActionKind
 import com.duedash.core.RecentlyDeletedPage
 import com.duedash.core.ReminderEvent
 import com.duedash.core.Suggestion
@@ -88,6 +90,12 @@ class DueDashRepository(
     }
 
     suspend fun suggest(name: String): Suggestion = onCore { core.suggest(name) }
+
+    suspend fun search(query: String): PaletteResponse = onCore { core.search(query) }
+
+    suspend fun recordRecentAction(kind: RecentActionKind, itemId: String?) {
+        onCore { core.recordRecentAction(kind, itemId) }
+    }
 
     suspend fun previewImport(csvText: String): ImportPreview = onCore {
         core.previewImport(csvText)

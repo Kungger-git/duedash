@@ -367,7 +367,7 @@ pub(crate) fn set_preference(conn: &Connection, key: &str, value: &str) -> CoreR
     Ok(())
 }
 
-fn get_preference(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
+pub(crate) fn get_preference(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
     conn.query_row(
         "SELECT value FROM preferences WHERE key = ?1",
         params![key],

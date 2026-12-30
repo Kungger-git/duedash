@@ -22,7 +22,10 @@ import com.duedash.core.ItemDetails
 import com.duedash.core.ItemDraft
 import com.duedash.core.ItemPatch
 import com.duedash.core.ItemType
+import com.duedash.core.PaletteCommandKind
+import com.duedash.core.PaletteResponse
 import com.duedash.core.QuickDateAction
+import com.duedash.core.RecentActionKind
 import com.duedash.core.RecentlyDeletedPage
 import com.duedash.core.RepeatRule
 import com.duedash.core.TypeFilter
@@ -96,6 +99,11 @@ data class HomeUiState(
     val history: HistoryPage? = null,
     val historyItemId: String? = null,
     val recentlyDeleted: RecentlyDeletedPage? = null,
+    /** Search/command palette state. Ranking and parsing live in Rust. */
+    val paletteOpen: Boolean = false,
+    val paletteQuery: String = "",
+    val palette: PaletteResponse? = null,
+    val paletteLoading: Boolean = false,
     /** Row briefly highlighted after a successful Undo. */
     val highlight: RowHighlight? = null,
     val activeSheet: ActiveSheet? = null,
@@ -153,6 +161,8 @@ class HomeViewModel(
 
     private val mutex = Mutex()
     private var suggestJob: Job? = null
+    private var paletteJob: Job? = null
+    private var paletteGeneration = 0
     private val noticeIds = java.util.concurrent.atomic.AtomicLong(0)
     private val highlightIds = java.util.concurrent.atomic.AtomicLong(0)
 
@@ -260,6 +270,163 @@ class HomeViewModel(
         _state.update { it.copy(completedExpanded = expanded) }
     }
 
+    // ---- Search / command palette ---------------------------------------------------
+
+    fun openPalette() {
+        if (_state.value.paletteOpen) return
+        _state.update {
+            it.copy(
+                paletteOpen = true,
+                paletteQuery = "",
+                palette = null,
+                paletteLoading = true,
+            )
+        }
+        runPaletteSearch("")
+    }
+
+    fun closePalette() {
+        paletteJob?.cancel()
+        paletteGeneration++
+        _state.update { current ->
+            if (!current.paletteOpen) current else current.copy(
+                paletteOpen = false,
+                paletteQuery = "",
+                palette = null,
+                paletteLoading = false,
+            )
+        }
+    }
+
+    fun onPaletteQueryChange(query: String) {
+        if (!_state.value.paletteOpen) return
+        _state.update {
+            it.copy(
+                paletteQuery = query,
+                palette = null,
+                paletteLoading = true,
+            )
+        }
+        runPaletteSearch(query)
+    }
+
+    private fun runPaletteSearch(query: String) {
+        val generation = ++paletteGeneration
+        paletteJob?.cancel()
+        paletteJob = viewModelScope.launch {
+            val response = try {
+                repository.search(query)
+            } catch (error: Throwable) {
+                rethrowIfCancelled(error)
+                if (paletteGeneration == generation) {
+                    _state.update { if (it.paletteOpen) it.copy(paletteLoading = false) else it }
+                }
+                _events.trySend(UiEvent.Message(error.userMessage()))
+                return@launch
+            }
+            _state.update { current ->
+                if (current.paletteOpen && paletteGeneration == generation && current.paletteQuery == query) {
+                    current.copy(palette = response, paletteLoading = false)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    /** Picking a search result expands that row (closing the palette first). */
+    fun pickPaletteHit(itemId: String) {
+        closePalette()
+        expandItem(itemId)
+    }
+
+    /**
+     * Runs the Best match/command for the current query. Ambiguous or incomplete commands
+     * return without doing anything; the core marks them non-executable.
+     */
+    fun runPalette(
+        onTheme: () -> Unit,
+        onImport: () -> Unit,
+        onExport: () -> Unit,
+    ) {
+        val current = _state.value
+        if (!current.paletteOpen) return
+        val query = current.paletteQuery
+        val response = current.palette?.takeIf { it.query == query }
+        if (response != null) {
+            executePaletteResponse(response, onTheme, onImport, onExport)
+            return
+        }
+        viewModelScope.launch {
+            val fetched = try {
+                repository.search(query)
+            } catch (error: Throwable) {
+                rethrowIfCancelled(error)
+                _events.trySend(UiEvent.Message(error.userMessage()))
+                return@launch
+            }
+            val latest = _state.value
+            if (latest.paletteOpen && latest.paletteQuery == query) {
+                _state.update { it.copy(palette = fetched, paletteLoading = false) }
+                executePaletteResponse(fetched, onTheme, onImport, onExport)
+            }
+        }
+    }
+
+    private fun executePaletteResponse(
+        response: PaletteResponse,
+        onTheme: () -> Unit,
+        onImport: () -> Unit,
+        onExport: () -> Unit,
+    ) {
+        val command = response.command
+        if (command != null) {
+            if (!command.canExecute) return
+            when (command.kind) {
+                PaletteCommandKind.PAY -> {
+                    val itemId = command.targetItemId ?: return
+                    closePalette()
+                    pay(itemId)
+                }
+                PaletteCommandKind.ADD -> {
+                    val name = command.argument
+                    closePalette()
+                    openAddSheetWithName(name)
+                }
+                PaletteCommandKind.THEME -> {
+                    closePalette()
+                    recordRecent(RecentActionKind.THEME, null)
+                    onTheme()
+                }
+                PaletteCommandKind.IMPORT -> {
+                    closePalette()
+                    recordRecent(RecentActionKind.IMPORT, null)
+                    onImport()
+                }
+                PaletteCommandKind.EXPORT -> {
+                    closePalette()
+                    recordRecent(RecentActionKind.EXPORT, null)
+                    onExport()
+                }
+            }
+            return
+        }
+        val best = response.results.firstOrNull() ?: return
+        pickPaletteHit(best.row.item.id)
+    }
+
+    private fun recordRecent(kind: RecentActionKind, itemId: String?) {
+        viewModelScope.launch { recordRecentLocked(kind, itemId) }
+    }
+
+    private suspend fun recordRecentLocked(kind: RecentActionKind, itemId: String?) {
+        try {
+            repository.recordRecentAction(kind, itemId)
+        } catch (error: Throwable) {
+            rethrowIfCancelled(error)
+        }
+    }
+
     /** Shows a one-off message in the snackbar (used for short UI notices). */
     fun showMessage(text: String) {
         _events.trySend(UiEvent.Message(text))
@@ -297,6 +464,11 @@ class HomeViewModel(
     // ---- Add sheet ------------------------------------------------------------------
 
     fun openAddSheet() {
+        openAddSheetWithName("")
+    }
+
+    /** Opens the Add form pre-filled from the palette's `add <name>` command. */
+    fun openAddSheetWithName(name: String) {
         if (_state.value.addForm != null) {
             _state.update { it.copy(activeSheet = ActiveSheet.Add) }
             return
@@ -309,13 +481,14 @@ class HomeViewModel(
                 }
                 val today = _state.value.view?.today ?: return@withLock
                 val suggestion = try {
-                    repository.suggest("")
+                    repository.suggest(name)
                 } catch (error: Throwable) {
                     rethrowIfCancelled(error)
                     _events.send(UiEvent.Message(error.userMessage()))
                     return@withLock
                 }
                 val draft = ItemFormDraft(
+                    name = name,
                     dueDate = today,
                     anchorDay = anchorDayFor(today, suggestion.repeatRule),
                     itemType = suggestion.itemType,
@@ -736,6 +909,13 @@ class HomeViewModel(
         }
 
         val ok = announce(outcome)
+        if (ok) {
+            when (command) {
+                is Command.MarkPaid -> outcome.itemId?.let { recordRecentLocked(RecentActionKind.PAID, it) }
+                is Command.AddItem -> outcome.itemId?.let { recordRecentLocked(RecentActionKind.ADDED, it) }
+                else -> Unit
+            }
+        }
         if (ok && (command is Command.UndoPayment || command is Command.UndoDelete)) {
             val restoredId = outcome.itemId
             if (restoredId != null) {

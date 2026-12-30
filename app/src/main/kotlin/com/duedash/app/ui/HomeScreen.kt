@@ -7,6 +7,7 @@ package com.duedash.app.ui
 
 import android.content.Context
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -28,6 +29,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -163,6 +165,7 @@ fun HomeScreen(
     onImportFromSheet: () -> Unit = {
         viewModel.showMessage("Import from sheet is coming in the next step.")
     },
+    onExportCsv: () -> Unit = {},
     reducedMotion: Boolean = isReducedMotion(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -231,12 +234,17 @@ fun HomeScreen(
         state.view?.sections?.asSequence()
             ?.flatMap { it.rows.asSequence() }
             ?.firstOrNull { it.item.id == id }
+            ?: state.details?.takeIf { it.row.item.id == id }?.row
     }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (expandedItemId != null) 1f else 0f,
         animationSpec = tween(if (reducedMotion) 100 else 420),
         label = "list-scrim",
     )
+
+    BackHandler(enabled = state.paletteOpen && expandedItemId == null) {
+        viewModel.closePalette()
+    }
 
     // Predictive back previews the collapse; a completed gesture commits it.
     PredictiveBackHandler(enabled = expandedItemId != null) { progress ->
@@ -290,12 +298,38 @@ fun HomeScreen(
             )
         },
         bottomBar = {
-            HomeBottomBar(
-                filter = state.filter,
-                onFilter = viewModel::setFilter,
-                onAdd = onAddItem,
-                addEnabled = !state.loading,
-            )
+            AnimatedContent(
+                targetState = state.paletteOpen,
+                transitionSpec = {
+                    val duration = if (reducedMotion) 100 else 220
+                    (fadeIn(tween(duration)) + slideInVertically(tween(duration)) { it / 3 }) togetherWith
+                        (fadeOut(tween(duration)) + slideOutVertically(tween(duration)) { -it / 3 })
+                },
+                label = "bottom-search-morph",
+            ) { paletteOpen ->
+                if (paletteOpen) {
+                    PaletteSearchBar(
+                        query = state.paletteQuery,
+                        onQueryChange = viewModel::onPaletteQueryChange,
+                        onClose = viewModel::closePalette,
+                        onSubmit = {
+                            viewModel.runPalette(
+                                onTheme = onToggleTheme,
+                                onImport = onImportFromSheet,
+                                onExport = onExportCsv,
+                            )
+                        },
+                    )
+                } else {
+                    HomeBottomBar(
+                        filter = state.filter,
+                        onFilter = viewModel::setFilter,
+                        onAdd = onAddItem,
+                        addEnabled = !state.loading,
+                        onSearch = viewModel::openPalette,
+                    )
+                }
+            }
         },
     ) { padding ->
         val view = state.view
@@ -366,6 +400,27 @@ fun HomeScreen(
             }
         }
 
+    }
+
+    AnimatedVisibility(
+        visible = state.paletteOpen && expandedItemId == null && state.activeSheet == null,
+        modifier = Modifier.fillMaxSize(),
+        enter = fadeIn(tween(if (reducedMotion) 100 else 180)),
+        exit = fadeOut(tween(if (reducedMotion) 100 else 150)),
+    ) {
+        SearchPaletteOverlay(
+            state = state,
+            onDismiss = viewModel::closePalette,
+            onPickResult = viewModel::pickPaletteHit,
+            onRecentAction = viewModel::onPaletteQueryChange,
+            onRunBest = {
+                viewModel.runPalette(
+                    onTheme = onToggleTheme,
+                    onImport = onImportFromSheet,
+                    onExport = onExportCsv,
+                )
+            },
+        )
     }
 
     if (scrimAlpha > 0f) {
@@ -671,6 +726,7 @@ private fun HomeBottomBar(
     onFilter: (TypeFilter) -> Unit,
     onAdd: () -> Unit,
     addEnabled: Boolean,
+    onSearch: () -> Unit,
 ) {
     val palette = LocalDueDashPalette.current
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -698,7 +754,18 @@ private fun HomeBottomBar(
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
+                TextButton(
+                    onClick = onSearch,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 64.dp)
+                        .testTag("open-search"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) {
+                    Text("Search", maxLines = 1)
+                }
+                Spacer(Modifier.width(4.dp))
                 Button(
                     onClick = onAdd,
                     enabled = addEnabled,

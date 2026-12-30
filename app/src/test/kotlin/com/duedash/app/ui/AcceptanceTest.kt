@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -297,6 +298,25 @@ class AcceptanceTest(private val theme: ThemeMode) {
         tap(compose.onNodeWithTag("amount-$id"))
         waitForState { it.activeSheet is ActiveSheet.Edit && it.editForms[id] != null }
         compose.onNodeWithTag("form-amount").assertTextContains("1299.50")
+    }
+
+    @Test
+    fun searchPalettePaysInBothThemes() {
+        seed("Internet", "1299.50", CivilDate(2027, 1, 22))
+        showHome()
+
+        tap(compose.onNodeWithTag("open-search"))
+        waitForState { it.paletteOpen && it.palette != null }
+        compose.onNodeWithTag("search-field").performTextInput("pay Internet")
+        waitForState { it.palette?.command?.canExecute == true }
+        waitFor { compose.onAllNodesWithText("Pay Internet · ₱1,299.50").fetchSemanticsNodes().isNotEmpty() }
+        // Just showing the command must not pay yet.
+        assertEquals(CivilDate(2027, 1, 22), row("Internet").item.dueDate)
+
+        compose.onNodeWithTag("search-field").performImeAction()
+        waitForState { !it.paletteOpen && it.view?.sections?.flatMap { s -> s.rows }?.firstOrNull { r -> r.item.name == "Internet" }?.item?.dueDate == CivilDate(2027, 2, 22) }
+        compose.waitForIdle()
+        assertEquals(CivilDate(2027, 2, 22), row("Internet").item.dueDate)
     }
 
     @Test

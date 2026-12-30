@@ -8,6 +8,10 @@ use crate::command::{Command, Failure, UndoOffer};
 use crate::date::CivilDate;
 use crate::error::{CoreError, CoreResult};
 use crate::model::{Item, RepeatRule, Suggestion, build_item, suggest_from_name};
+use crate::search::{
+    PaletteResponse, RecentActionKind, build_palette, load_recent_actions, recent_action_for,
+    store_recent_action,
+};
 use crate::store::{
     CommitRequest, commit_request, get_item_details, last_used_type, list_history, load_all_items,
     load_payment, open_database, purge_deleted,
@@ -295,6 +299,36 @@ impl DueDash {
     pub fn suggest(&self, name: String) -> CoreResult<Suggestion> {
         let session = self.lock()?;
         Ok(suggest_from_name(&name, last_used_type(&session.conn)?))
+    }
+
+    /// Ranks item matches / parses palette commands for the search palette.
+    pub fn search(&self, query: String) -> CoreResult<PaletteResponse> {
+        let session = self.lock()?;
+        let today = session.query.today;
+        let items = session.items_with_pending()?;
+        let recent = load_recent_actions(&session.conn)?;
+        build_palette(&items, today, &query, recent)
+    }
+
+    /// Remembers a successfully completed palette/app action for the empty palette state.
+    pub fn record_recent_action(
+        &self,
+        kind: RecentActionKind,
+        item_id: Option<String>,
+    ) -> CoreResult<()> {
+        let session = self.lock()?;
+        let today = session.query.today;
+        let item = match item_id {
+            Some(id) => session
+                .items_with_pending()?
+                .into_iter()
+                .find(|item| item.id == id),
+            None => None,
+        };
+        if let Some(action) = recent_action_for(kind, item.as_ref(), today) {
+            store_recent_action(&session.conn, &action)?;
+        }
+        Ok(())
     }
 
     /// Parses and validates a sheet CSV without writing; shown before Import is confirmed.
@@ -1483,5 +1517,34 @@ mod tests {
         let outcome = core.commit(pending.token).unwrap();
         assert!(outcome.failure.is_none());
         assert_eq!(core.history(None).unwrap().total_count, 1);
+    }
+
+    #[test]
+    fn palette_search_uses_live_items_and_remembers_recent_actions() {
+        let core = core_at(d(2027, 1, 20));
+        let rent_id = add_rent(&core);
+        let empty = core.search(String::new()).unwrap();
+        assert_eq!(empty.overdue.len(), 1);
+        assert_eq!(empty.overdue[0].row.item.id, rent_id);
+
+        let pay = core.search("pay Rent".into()).unwrap();
+        let command = pay.command.unwrap();
+        assert!(command.can_execute);
+        assert_eq!(command.target_item_id.as_deref(), Some(rent_id.as_str()));
+
+        core.record_recent_action(crate::search::RecentActionKind::Paid, Some(rent_id.clone()))
+            .unwrap();
+        let after_pay = core.search(String::new()).unwrap();
+        assert_eq!(after_pay.recent_actions.len(), 1);
+        assert!(after_pay.recent_actions[0].label.contains("Paid Rent"));
+        assert!(after_pay.recent_actions[0].query.starts_with("pay "));
+
+        let pending = core
+            .submit(Command::DeleteItem {
+                item_id: rent_id.clone(),
+            })
+            .unwrap();
+        core.commit(pending.token).unwrap();
+        assert!(core.search("Rent".into()).unwrap().results.is_empty());
     }
 }
