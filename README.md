@@ -16,6 +16,12 @@ due day; and keeps everything on the phone.
   that hides amounts in notifications and the widget.
 - **PHP money:** centavos stored as integers and shown as `₱1,234.56`.
 
+## Demo
+
+| Mark paid + Undo (dark) | Add an item (light) |
+| :---: | :---: |
+| <img src="docs/media/pay-undo-dark.gif" width="340" alt="Tapping Pay on a bill, seeing totals update, and tapping Undo to restore it"> | <img src="docs/media/add-item-light.gif" width="340" alt="Switching to light theme and adding a bill with the numeric keypad"> |
+
 ## Architecture
 
 ```
