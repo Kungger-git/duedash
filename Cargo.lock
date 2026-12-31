@@ -368,6 +368,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "duedash-core-cdylib"
+version = "0.1.0"
+dependencies = [
+ "duedash-core",
+]
+
+[[package]]
+name = "duedash-core-ios"
+version = "0.1.0"
+dependencies = [
+ "duedash-core",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

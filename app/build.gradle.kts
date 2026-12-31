@@ -48,6 +48,7 @@ val rustInputs = listOf(
     repoRoot.resolve("Cargo.lock"),
     repoRoot.resolve("crates/duedash-core/Cargo.toml"),
     repoRoot.resolve("crates/duedash-core/uniffi.toml"),
+    repoRoot.resolve("crates/duedash-core-cdylib/Cargo.toml"),
 )
 
 val cargoHostDebug = tasks.register<Exec>("cargoHostDebug") {
@@ -57,7 +58,7 @@ val cargoHostDebug = tasks.register<Exec>("cargoHostDebug") {
     environment(rustEnvironment())
     inputs.files(rustSources, rustInputs)
     outputs.file(hostCoreLib)
-    commandLine(findCargo(), "build", "-p", "duedash-core")
+    commandLine(findCargo(), "build", "-p", "duedash-core-cdylib")
 }
 
 val uniffiBindings = tasks.register<Exec>("uniffiBindings") {
@@ -96,7 +97,7 @@ val cargoAndroidRelease = tasks.register<Exec>("cargoAndroidRelease") {
         findCargo(), "ndk",
         "-t", "arm64-v8a", "-t", "x86_64",
         "-o", generatedJniLibsDir.get().asFile.absolutePath,
-        "build", "--release", "-p", "duedash-core",
+        "build", "--release", "-p", "duedash-core-cdylib",
     )
 }
 

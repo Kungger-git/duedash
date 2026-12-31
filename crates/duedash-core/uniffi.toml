@@ -1,3 +1,8 @@
 [bindings.kotlin]
 package_name = "com.duedash.core"
 cdylib_name = "duedash_core"
+
+[bindings.swift]
+module_name = "DueDashCore"
+ffi_module_name = "DueDashCoreFFI"
+ffi_module_filename = "DueDashCoreFFI"

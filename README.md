@@ -1,19 +1,27 @@
 # DueDash
 
-DueDash is an offline Android due-payment tracker that replaces a hand-edited
-Google Sheet. It tracks Credit, Bill and Loan items with due dates, repeat
-rules, installments and partial payments; reminds you 3 days before and on the
-due day; and keeps everything on the phone.
+DueDash is an offline due-payment tracker for **Android and iPhone** that
+replaces a hand-edited Google Sheet. Both apps share the same Rust core and
+track Credit, Bill and Loan items with due dates, repeat rules, installments
+and partial payments; remind you 3 days before and on the due day; and keep
+everything on the phone.
 
-- **Offline by design:** no accounts, analytics or network calls, and the APK
-  does **not** request `INTERNET`.
+- **Offline by design:** no accounts, analytics or network calls. The Android
+  APK does **not** request `INTERNET`, and the iOS app makes no network
+  requests.
 - **Fast daily use:** one tap (or swipe right) to mark paid, one-tap Undo,
-  in-place amount and due-date editing, partial payments on long-press.
-- **Sheet-friendly:** CSV import/export compatible with the original sheet and
-  versioned, checksummed JSON backup/restore through the system file picker.
-- **Android extras:** 09:00 reminders with Mark paid/Undo actions, a Glance
-  widget showing the next 3 dues with Pay, and an optional biometric app lock
-  that hides amounts in notifications and the widget.
+  in-place amount and due-date editing, partial payments via row actions.
+- **Sheet-friendly:** the same CSV import/export format as the original sheet
+  and versioned, checksummed JSON backup/restore through the system file
+  picker on both platforms (files are interchangeable).
+- **Reminders and privacy:** local 09:00 reminders with Mark paid/Undo actions
+  and an optional biometric app lock that hides amounts in notifications
+  (Face ID / Touch ID on iOS, fingerprint/face on Android). Android also has a
+  Glance widget showing the next 3 dues with Pay.
+- **iOS free-account note:** the WidgetKit extension and App Groups are
+  intentionally omitted because iOS widgets require a paid developer account.
+  Everything else is in the iPhone app; storage stays behind one location
+  abstraction so a future paid-account widget can reuse it.
 - **PHP money:** centavos stored as integers and shown as `₱1,234.56`.
 
 ## Demo
@@ -26,17 +34,22 @@ due day; and keeps everything on the phone.
 
 ```
 financial-manager/
-├── crates/duedash-core/   Rust core: all business rules + SQLite (rusqlite bundled)
-├── app/                   Android app: Jetpack Compose UI, widgets, notifications
-├── scripts/               env.sh, check.sh, release.sh
-├── docs/V1.1-design.md    Planned V1.1: payday, monthly, loan payoff, calendar
-└── PROGRESS.md            Milestone log and verification results
+├── crates/duedash-core/         Rust core: all business rules + SQLite (rusqlite bundled)
+├── crates/duedash-core-cdylib/  cdylib wrapper (libduedash_core.so) for Android/host
+├── crates/duedash-core-ios/     staticlib wrapper (libduedash_core.a) for iOS
+├── app/                         Android app: Jetpack Compose UI, widgets, notifications
+├── ios/                         Native SwiftUI iOS app (SwiftPM + xtool)
+├── scripts/                     env.sh, check.sh, release.sh
+├── docs/V1.1-design.md          Planned V1.1: payday, monthly, loan payoff, calendar
+└── PROGRESS.md                  Milestone log and verification results
 ```
 
 ### Rust core (`crates/duedash-core`)
 
 Everything that decides or computes something lives in Rust and is exposed to
-Kotlin through **UniFFI**:
+Kotlin and Swift through **UniFFI**. `duedash-core` stays a plain library;
+`duedash-core-cdylib` builds the Android/host shared library and
+`duedash-core-ios` builds the iOS static library:
 
 - **Dates and money:** `CivilDate` calendar math, strict `M/D/YYYY` import
   dates, short-month anchor clamping (31 Jan → 28/29 Feb → 31 Mar), yearly
@@ -87,6 +100,51 @@ Kotlin is a thin, testable shell over the core:
   `cargoAndroidRelease`; Kotlin bindings are generated from the host debug
   cdylib, and `arm64-v8a` + `x86_64` `.so` files are cross-compiled with
   `cargo-ndk` and packaged into the APK.
+
+### iOS app (`ios/`)
+
+Native SwiftUI app for iOS 17+ built as a SwiftPM package with **xtool**,
+linking the same Rust core through UniFFI static bindings. It mirrors the
+Android app's behaviour and copy:
+
+- **UI:** Home with collapsible totals, type filters, sections, row swipe
+  actions (right Pay, left Delete), custom row action menu and sub-panels,
+  full-screen item details with Overview/History tabs, 6-second Undo toast
+  with restored-row highlight, History with Payments/Recently deleted tabs,
+  Search command palette, Settings (themes, five logo concepts, reminders,
+  security, data), and custom sheet overlays for add/edit/partial pay, CSV
+  import preview and backup restore preview.
+- **State:** `AppModel` is a thin `@MainActor` SwiftUI mirror of the Android
+  `HomeViewModel`; all validation, optimistic predictions, commits, rollback,
+  date math and totals stay in Rust. `AppEnvironment` wires one model,
+  settings store and lock controller at launch.
+- **Storage:** `AppStorageLocations` is the single path abstraction. On the
+  free build it uses `Application Support/DueDash/duedash.db` (SQLite via Rust)
+  and a separate `settings.json` for theme, logo and app-lock preferences;
+  `settings.json` is never included in Rust backups. No App Group or widget
+  extension is required.
+- **Reminders:** `UNUserNotificationCenter` local calendar notifications fire
+  at 09:00 local for the nearest 3-days-before and due-day events, capped at
+  64 pending requests and replenished on launch/actions. Reminder and paid
+  notifications use foreground Mark paid/Undo actions; a cold-launch action
+  inbox queues actions until the model is ready. Confirmation notifications
+  hide amounts when app lock is on, and stale pending/delivered reminders are
+  cleared after payments, edits, deletes or app-lock changes.
+- **Lock:** `LocalAuthentication` Face ID / Touch ID gate; locks on
+  background/inactive and prompts again on foreground. The lock view replaces
+  all app content so payment data is not composed behind it.
+- **Files:** SwiftUI `.fileImporter`/`.fileExporter` move UTF-8 CSV/JSON text
+  only, with the same filenames (`duedash-YYYY-MM-DD.csv`,
+  `duedash-backup-YYYY-MM-DD.json`) and Rust validation/checksums.
+- **Debug QA:** `--qa-self-check` launches a debug-only self-check screen that
+  runs core and model flows against an isolated temporary database (add,
+  partial/full pay, undo, delete/restore, search, CSV, backup/restore,
+  reminders, settings persistence, bundled logos) and prints `[QA]` lines.
+  `--qa-reset` clears the real local database/settings before launch (debug
+  only). See the iOS install section below.
+- **Generated files:** `ios/Sources/DueDashCore/DueDashCore.swift`, the C FFI
+  header, and `ios/vendor/libduedash_core.a` are gitignored and rebuilt by
+  `ios/scripts/build-core.sh` (called by the build/check scripts).
 
 ## Arch Linux setup
 
@@ -158,8 +216,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Android: host tests (real Rust core via JNA + Robolectric), lint, debug APK
 ./gradlew --no-daemon test lint assembleDebug
 
-# Full milestone gate (all of the above, minus fmt)
+# Full Android + Rust gate (all of the above, minus fmt)
 scripts/check.sh
+
+# iOS: cross-build Rust core + UniFFI Swift bindings + debug app bundle
+cd ios
+./scripts/check.sh
 ```
 
 The host test suite uses the real Rust core through JNA against a temporary
@@ -176,6 +238,124 @@ app/build/outputs/apk/debug/app-debug.apk
 
 Debug builds use application ID `com.duedash.app.debug`; release builds use
 `com.duedash.app`.
+
+## iOS setup, build and free-provisioning install
+
+The iOS build was developed on Linux with **xtool 1.27.0**, **Swift 6.4.4**
+and the slim Darwin SDK. The scripts resolve paths relative to the repository;
+`ios/scripts/build-core.sh` honors `DARWIN_IOS_SDK`, `IOS_CLANG` and
+`IOS_LLVM_AR` if the SDK/tools live elsewhere.
+
+### 1. Prerequisites
+
+```bash
+# Once per Linux machine: xtool + Darwin SDK + Apple ID login
+xtool setup              # or: xtool auth login && xtool sdk install <Xcode.xip> --slim
+xtool sdk status
+xtool auth status
+xtool ds teams           # should list the free provisioning team
+rustup target add aarch64-apple-ios
+```
+
+- xtool uses a free Apple Developer account (the build has no paid
+  entitlements). Sign in with an Apple ID that can use free provisioning.
+- `clang` and `llvm-ar` are needed for the Rust iOS cross-build; the shared
+  library build uses the SDK sysroot from `DARWIN_IOS_SDK` (default:
+  `~/.swiftpm/swift-sdks/darwin.artifactbundle/.../iPhoneOS.sdk`).
+- On the iPhone (iOS 17+): connect by USB, unlock it, trust the computer, and
+  enable **Settings → Privacy & Security → Developer Mode** if prompted
+  (restart when asked). Keep the phone unlocked while installing and accept
+  the **Trust Developer Certificate** prompt under **Settings → General →
+  VPN & Device Management** on first install if iOS asks.
+
+### 2. Build and verify on the host
+
+```bash
+cd ios
+./scripts/check.sh            # Rust core for aarch64-apple-ios + Swift bindings + debug .app
+./scripts/build.sh release    # optional release-configuration .app
+
+# Check the built bundle:
+python3 -c 'import plistlib; print(plistlib.load(open("xtool/DueDash.app/Info.plist", "rb")))'
+```
+
+The built app is `ios/xtool/DueDash.app`; its resource bundle contains all ten
+logo PNGs and the Info.plist has `NSFaceIDUsageDescription`.
+
+### 3. Install / launch on the iPhone (free provisioning)
+
+With the phone connected, unlocked and visible in `xtool devices`:
+
+```bash
+cd ios
+./scripts/install.sh                 # debug build + free-provisioning install + launch
+# or: ./scripts/install.sh release
+```
+
+`install.sh` runs `xtool dev run`, which signs the app with a free
+provisioning profile and installs it. Free provisioning prefixes the installed
+bundle identifier with the team ID, e.g. `XTL-344UUV8HJJ.com.duedash.app`; the
+unprefixed `com.duedash.app` is used for paid/signed builds. If `xtool devices`
+sees nothing, check the cable/unlock state, that Developer Mode is enabled,
+and that `usbmuxd` is running. If `xtool dev run` stops after installing
+without opening the app, launch it from the Home Screen (accept the developer
+trust prompt if asked) or use the `pymobiledevice3` commands below.
+
+**Free profile renewal (~7 days):** free provisioning profiles expire after
+about a week, after which the app stops launching until reinstalled. Before or
+when that happens, reconnect/unlock the iPhone and rerun:
+
+```bash
+cd ios
+./scripts/install.sh
+```
+
+Reinstalling with the same bundle ID keeps the app's sandbox data (SQLite
+database and `settings.json`). If you delete the app, erase the phone, or
+change the bundle ID, that local data is lost; export a JSON backup from
+Settings first. There is no iOS widget in this build: WidgetKit extensions
+need a paid account and App Group entitlements.
+
+### 4. Debug self-check and manual QA on device
+
+On iOS 17+ the device's personalized Developer Disk Image must be mounted for
+debug launches; `pymobiledevice3` handles this on Linux:
+
+```bash
+# One-time: install pymobiledevice3 in a venv (after installing the app)
+python3 -m venv /tmp/pymd3 && /tmp/pymd3/bin/pip install pymobiledevice3
+/tmp/pymd3/bin/pymobiledevice3 mounter auto-mount
+
+# Find the free-provisioning bundle ID, e.g. XTL-344UUV8HJJ.com.duedash.app
+/tmp/pymd3/bin/pymobiledevice3 apps list | grep duedash
+
+# Show the in-app QA report (debug build; bundle ID may be team-prefixed):
+/tmp/pymd3/bin/pymobiledevice3 developer dvt launch \
+  'XTL-344UUV8HJJ.com.duedash.app --qa-self-check'
+
+# Optional (debug only, destructive): wipe real local DB/settings before launch
+/tmp/pymd3/bin/pymobiledevice3 developer dvt launch \
+  'XTL-344UUV8HJJ.com.duedash.app --qa-reset'
+
+# Take a device screenshot while the report is visible
+/tmp/pymd3/bin/pymobiledevice3 developer dvt screenshot /tmp/ios-qa.png
+```
+
+`xtool launch` may report `DebugserverClient.Error.unknown` on newer iOS
+versions; `pymobiledevice3 developer dvt launch` works instead once the DDI is
+mounted. Pass all app launch arguments as one quoted string.
+
+The self-check screen lists PASS/FAIL for core and app-model flows (13 checks
+in the current build) and prints `[QA] ...` lines to standard output/NSLog; tap
+**Open DueDash** to enter the real app. It uses an isolated temporary database
+and does not touch the real storage or notification schedule.
+
+Manual checks still needed on a device (Linux cannot automate iOS UI,
+biometrics, permissions or file pickers): Face ID/Touch ID lock enable,
+cancel/error/background relock, notification permission prompt and Settings
+row, system file picker import/export/backup/restore, swipe/long-press
+gestures, rotation, notification Mark paid/Undo actions, and 09:00 local
+reminder delivery.
 
 ## Install on a phone with adb
 
@@ -268,8 +448,12 @@ and copies the result to `dist/duedash-<version>.apk` with its SHA-256.
 
 ## Data, backup and privacy
 
-- All data lives in the app's private SQLite database (`filesDir/duedash.db`);
-  Android cloud backup is disabled in the manifest.
+- On Android all data lives in the app's private SQLite database
+  (`filesDir/duedash.db`); Android cloud backup is disabled in the manifest.
+- On iOS all data lives in the app sandbox at
+  `Application Support/DueDash/duedash.db`, with device-local
+  `settings.json` alongside it (excluded from backups like Android's
+  DataStore preferences).
 - **CSV import/export** follows the sheet columns `Name, Amount, Due Date,
   Type` (optional header, `M/D/YYYY` dates, `₱`/comma amounts, `(paid/total)`
   installment suffixes). Import previews first, masks runs of 8+ digits (card
@@ -277,6 +461,6 @@ and copies the result to `dist/duedash-<version>.apk` with its SHA-256.
   appends valid rows without silently deduplicating.
 - **Backup/restore** uses a versioned `duedash-backup` v1 JSON file with a
   SHA-256 checksum. Restore validates the whole file before replacing data in
-  one transaction; theme and app-lock preferences stay device-local and are
-  not included.
+  one transaction; theme, logo and app-lock preferences stay device-local and
+  are not included. The same CSV and backup files work across Android and iOS.
 - Planned V1.1 features are described in [docs/V1.1-design.md](docs/V1.1-design.md).

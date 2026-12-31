@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/duedash-core"]
+members = ["crates/duedash-core", "crates/duedash-core-cdylib", "crates/duedash-core-ios"]
 resolver = "2"
 
 [workspace.package]

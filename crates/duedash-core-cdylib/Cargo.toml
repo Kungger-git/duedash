@@ -1,0 +1,12 @@
+[package]
+name = "duedash-core-cdylib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "duedash_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+duedash-core = { path = "../duedash-core" }

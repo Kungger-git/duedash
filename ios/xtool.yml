@@ -1,0 +1,4 @@
+version: 1
+bundleID: com.duedash.app
+infoPath: Support/Info.plist
+iconPath: Resources/AppIcon.png

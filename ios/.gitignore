@@ -1,0 +1,10 @@
+# SwiftPM / xtool build output
+.build/
+.bsp/
+xtool/
+.generated/
+
+# Generated UniFFI bindings and cross-compiled Rust library
+Sources/DueDashCore/DueDashCore.swift
+Sources/DueDashCoreFFI/include/DueDashCoreFFI.h
+vendor/*.a
